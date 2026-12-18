@@ -7,7 +7,7 @@ import { showToast } from './modal.js';
 import { store } from './store.js';
 import { openDebtModal, renderDebtsTab } from './ui-debts.js';
 import { openExtraModal, renderMonthTab } from './ui-month.js';
-import { openTemplateModal, renderSettingsTab } from './ui-settings.js';
+import { openTemplateModal, readConfigDraft, renderSettingsTab } from './ui-settings.js';
 
 const topbarEl = document.getElementById('topbar-content');
 const mainEl = document.getElementById('main-content');
@@ -129,10 +129,13 @@ fabEl.addEventListener('click', () => {
   }
 });
 
-// Регистрация Service Worker
+// Регистрация Service Worker (с принудительной проверкой обновлений)
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   });
 }
 
@@ -142,6 +145,11 @@ store.subscribe(render);
 const invited = store.applyInviteFromHash();
 if (invited) {
   showToast('Настройки подключены по ссылке!', 'success');
+} else if (!store.isConfigured() && !store.isDemo()) {
+  const draft = readConfigDraft();
+  if (draft && (draft.url || draft.token)) {
+    store.state.tab = 'settings';
+  }
 }
 
 if (store.isDemo()) {

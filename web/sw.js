@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finance-pwa-v2.0.1';
+const CACHE_NAME = 'finance-pwa-v2.0.2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -19,7 +19,15 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        APP_SHELL.map((url) =>
+          fetch(url, { cache: 'no-cache' })
+            .then((res) => (res.ok ? cache.put(url, res) : null))
+            .catch(() => null)
+        )
+      )
+    )
   );
   self.skipWaiting();
 });
@@ -45,20 +53,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Ассеты PWA — Cache-First с фоновым обновлением (Stale-While-Revalidate)
+  // Ассеты PWA — Network-First (актуальный код без 10-мин кэша GitHub Pages) с фолбеком на кэш в офлайне
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const fetchPromise = fetch(event.request)
-        .then((networkRes) => {
-          if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
-            const clone = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return networkRes;
-        })
-        .catch(() => cached);
-
-      return cached || fetchPromise;
-    })
+    fetch(event.request, { cache: 'no-cache' })
+      .then((networkRes) => {
+        if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+          const clone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return networkRes;
+      })
+      .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });

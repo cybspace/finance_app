@@ -46,10 +46,11 @@ function renderTemplateGroup(templates, period, title) {
 }
 
 const DRAFT_KEY = 'fin_v2_cfg_draft';
+export const APP_VERSION = 'v2.0.2';
 
-function readConfigDraft() {
+export function readConfigDraft() {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
+    const raw = localStorage.getItem(DRAFT_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -58,7 +59,11 @@ function readConfigDraft() {
 
 function saveConfigDraft(url, token) {
   try {
-    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ url, token }));
+    if (!url && !token) {
+      localStorage.removeItem(DRAFT_KEY);
+    } else {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ url, token }));
+    }
   } catch {
     // ignore
   }
@@ -66,7 +71,7 @@ function saveConfigDraft(url, token) {
 
 function clearConfigDraft() {
   try {
-    sessionStorage.removeItem(DRAFT_KEY);
+    localStorage.removeItem(DRAFT_KEY);
   } catch {
     // ignore
   }
@@ -129,6 +134,7 @@ export function renderSettingsTab(container, state) {
             ? `<button type="button" class="btn btn-danger btn-sm btn-block" id="btn-reset-demo">Сбросить демо-данные</button>`
             : ''
         }
+        <p class="helper-text" style="text-align:center;">Версия приложения: ${APP_VERSION}</p>
       </div>
     </section>
   `;
@@ -145,8 +151,10 @@ export function renderSettingsTab(container, state) {
   const urlInput = container.querySelector('#cfg-url');
   const tokenInput = container.querySelector('#cfg-token');
   const onDraftInput = () => saveConfigDraft(urlInput.value, tokenInput.value);
-  urlInput?.addEventListener('input', onDraftInput);
-  tokenInput?.addEventListener('input', onDraftInput);
+  ['input', 'change', 'blur'].forEach((evt) => {
+    urlInput?.addEventListener(evt, onDraftInput);
+    tokenInput?.addEventListener(evt, onDraftInput);
+  });
 
   container.querySelector('#config-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
