@@ -1,0 +1,743 @@
+/**
+ * Трекер личных финансов v2 — Google Apps Script Backend
+ *
+ * Развёртывание:
+ * 1. Откройте таблицу Google Sheets -> Расширения -> Apps Script.
+ * 2. Вставьте этот код в Code.gs и сохраните.
+ * 3. Выберите функцию initApiToken и нажмите «Выполнить» — в журнале появится API_TOKEN.
+ * 4. Нажмите «Начать развёртывание» -> «Новое развёртывание» -> «Веб-приложение»:
+ *    - Запуск от имени: «От моего имени» (Me)
+ *    - У кого есть доступ: «Все» (Anyone)
+ * 5. Скопируйте URL веб-приложения и API_TOKEN в настройки PWA.
+ */
+
+const TZ = 'Europe/Moscow';
+const SHEETS = {
+  DASHBOARD: 'Dashboard',
+  DEBTS: 'Debts',
+  TEMPLATES: 'Templates',
+  REGULAR: 'Regular',
+  EXTRA: 'Extra',
+};
+
+const VALID_PERIODS = ['5-20', '20-5'];
+const VALID_EXTRA_PERIODS = ['5-20', '20-5', 'draft'];
+const VALID_STATUSES = ['pending', 'reserved', 'paid'];
+
+// ============================================================================
+// Служебные функции (запускаются вручную из редактора Apps Script)
+// ============================================================================
+
+/**
+ * Генерирует криптостойкий API_TOKEN (если ещё не задан) и сохраняет его
+ * в Script Properties. Выводит токен в журнал выполнения.
+ */
+function initApiToken() {
+  const props = PropertiesService.getScriptProperties();
+  let token = props.getProperty('API_TOKEN');
+  if (!token) {
+    token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 40);
+    props.setProperty('API_TOKEN', token);
+    Logger.log('Создан новый API_TOKEN: ' + token);
+  } else {
+    Logger.log('Текущий API_TOKEN: ' + token);
+  }
+  if (!props.getProperty('DATA_REV')) {
+    props.setProperty('DATA_REV', '1');
+  }
+  return token;
+}
+
+/**
+ * Принудительная смена токена (если нужно отозвать доступ со старых устройств).
+ */
+function rotateApiToken() {
+  const props = PropertiesService.getScriptProperties();
+  const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 40);
+  props.setProperty('API_TOKEN', token);
+  Logger.log('Новый API_TOKEN: ' + token);
+  return token;
+}
+
+// ============================================================================
+// Точки входа Web App
+// ============================================================================
+
+function doGet() {
+  return jsonResponse({
+    ok: true,
+    data: { service: 'finance-tracker-v2', status: 'alive' },
+    error: null,
+  });
+}
+
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse({ ok: false, data: null, error: 'EMPTY_BODY' });
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(e.postData.contents);
+    } catch (parseErr) {
+      return jsonResponse({ ok: false, data: null, error: 'INVALID_JSON' });
+    }
+
+    const expectedToken = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
+    if (!expectedToken) {
+      return jsonResponse({ ok: false, data: null, error: 'SERVER_TOKEN_NOT_CONFIGURED' });
+    }
+    if (!payload || typeof payload.token !== 'string' || !constantTimeEquals(payload.token, expectedToken)) {
+      return jsonResponse({ ok: false, data: null, error: 'UNAUTHORIZED' });
+    }
+
+    const action = String(payload.action || '');
+    const data = payload.data || {};
+
+    // Быстрые read-only действия без LockService
+    if (action === 'ping') {
+      return jsonResponse({ ok: true, data: { rev: getRev(), now: nowIso() }, error: null });
+    }
+    if (action === 'getMonth') {
+      return jsonResponse({ ok: true, data: handleGetMonth(data), error: null });
+    }
+
+    // Все пишущие операции защищены LockService
+    const lock = LockService.getScriptLock();
+    const acquired = lock.tryLock(12000);
+    if (!acquired) {
+      return jsonResponse({ ok: false, data: null, error: 'SERVER_BUSY' });
+    }
+
+    try {
+      const result = dispatchWriteAction(action, data);
+      return jsonResponse({ ok: true, data: result, error: null });
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      data: null,
+      error: err && err.message ? String(err.message) : String(err),
+    });
+  }
+}
+
+function dispatchWriteAction(action, data) {
+  switch (action) {
+    case 'initMonth':
+      return handleInitMonth(data);
+    case 'upsertRegular':
+      return handleUpsertRegular(data);
+    case 'deleteRegular':
+      return handleDeleteById(SHEETS.REGULAR, data.id);
+    case 'upsertExtra':
+      return handleUpsertExtra(data);
+    case 'deleteExtra':
+      return handleDeleteById(SHEETS.EXTRA, data.id);
+    case 'upsertDebt':
+      return handleUpsertDebt(data);
+    case 'deleteDebt':
+      return handleDeleteById(SHEETS.DEBTS, data.id);
+    case 'upsertTemplate':
+      return handleUpsertTemplate(data);
+    case 'deleteTemplate':
+      return handleDeleteById(SHEETS.TEMPLATES, data.id);
+    case 'syncBatch':
+      return handleSyncBatch(data);
+    default:
+      throw new Error('UNKNOWN_ACTION: ' + action);
+  }
+}
+
+// ============================================================================
+// Обработчики чтения
+// ============================================================================
+
+function handleGetMonth(data) {
+  const month = normalizeMonth(data.month) || currentMonthIso();
+  const currentRev = getRev();
+
+  if (data.knownRev && String(data.knownRev) === String(currentRev)) {
+    return { unchanged: true, rev: currentRev, month: month };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const debts = readDebts(ss);
+  const templates = readTemplates(ss);
+  const allRegular = readRegular(ss);
+  const allExtra = readExtra(ss);
+
+  const monthSet = {};
+  allRegular.forEach(function (r) { if (r.month) monthSet[r.month] = true; });
+  allExtra.forEach(function (e) { if (e.month) monthSet[e.month] = true; });
+  const availableMonths = Object.keys(monthSet).sort();
+
+  const regular = allRegular
+    .filter(function (r) { return r.month === month; })
+    .sort(sortByOrderAndDay);
+
+  const extra = allExtra
+    .filter(function (e) { return e.month === month; })
+    .sort(function (a, b) { return String(a.created_at).localeCompare(String(b.created_at)); });
+
+  // Ищем незакрытые черновики в предыдущем месяце (чтобы предложить перенести при initMonth)
+  const prevMonth = getPrevMonth(month);
+  const prevDraftsCount = allExtra.filter(function (e) {
+    return e.month === prevMonth && (e.period === 'draft' || e.amount === null) && e.status !== 'paid';
+  }).length;
+
+  return {
+    unchanged: false,
+    rev: currentRev,
+    month: month,
+    debts: debts,
+    templates: templates,
+    regular: regular,
+    extra: extra,
+    availableMonths: availableMonths,
+    prevMonth: prevMonth,
+    prevDraftsCount: prevDraftsCount,
+  };
+}
+
+// ============================================================================
+// Обработчики записи
+// ============================================================================
+
+function handleInitMonth(data) {
+  const month = normalizeMonth(data.month);
+  if (!month) throw new Error('INVALID_MONTH');
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const regSheet = getSheetOrThrow(ss, SHEETS.REGULAR);
+  const existingRegular = readRegular(ss).filter(function (r) { return r.month === month; });
+
+  if (existingRegular.length === 0) {
+    const templates = readTemplates(ss).filter(function (t) { return t.is_active; });
+    const ts = nowIso();
+    const rowsToAppend = [
+      [Utilities.getUuid(), month, '5-20', 'salary', 5, 'ЗП 5-го', 0, 'pending', 0, ts],
+      [Utilities.getUuid(), month, '20-5', 'salary', 20, 'ЗП 20-го', 0, 'pending', 0, ts],
+    ];
+
+    templates.forEach(function (t, idx) {
+      rowsToAppend.push([
+        Utilities.getUuid(),
+        month,
+        t.period,
+        'expense',
+        t.day || 1,
+        t.title,
+        round2(t.default_amount),
+        'pending',
+        t.sort_order || (idx + 1),
+        ts,
+      ]);
+    });
+
+    const startRow = regSheet.getLastRow() + 1;
+    const range = regSheet.getRange(startRow, 1, rowsToAppend.length, 10);
+    formatRegularRowRanges(regSheet, startRow, rowsToAppend.length);
+    range.setValues(rowsToAppend);
+  }
+
+  // Перенос незакрытых черновиков из предыдущего месяца (если запрошен)
+  const carryFrom = normalizeMonth(data.carryDraftsFromMonth);
+  let carriedCount = 0;
+  if (carryFrom && carryFrom !== month) {
+    const extraSheet = getSheetOrThrow(ss, SHEETS.EXTRA);
+    const lastRow = extraSheet.getLastRow();
+    if (lastRow >= 2) {
+      const displayVals = extraSheet.getRange(2, 1, lastRow - 1, 10).getDisplayValues();
+      const rawVals = extraSheet.getRange(2, 1, lastRow - 1, 10).getValues();
+      const ts = nowIso();
+      for (var i = 0; i < displayVals.length; i++) {
+        const rowMonth = String(displayVals[i][1]).trim();
+        const rowPeriod = String(displayVals[i][2]).trim();
+        const rowAmountRaw = rawVals[i][5];
+        const rowStatus = String(displayVals[i][6]).trim();
+        const isDraft = rowPeriod === 'draft' || rowAmountRaw === '' || rowAmountRaw === null;
+        if (rowMonth === carryFrom && isDraft && rowStatus !== 'paid') {
+          const rowIndex = i + 2;
+          extraSheet.getRange(rowIndex, 2).setNumberFormat('@').setValue(month);
+          extraSheet.getRange(rowIndex, 10).setNumberFormat('@').setValue(ts);
+          carriedCount++;
+        }
+      }
+    }
+  }
+
+  // Обновляем месяц на Dashboard, чтобы таблица показывала актуальный месяц
+  const dash = ss.getSheetByName(SHEETS.DASHBOARD);
+  if (dash) {
+    dash.getRange('B1').setNumberFormat('@').setValue(month);
+  }
+
+  SpreadsheetApp.flush();
+  const rev = bumpRev();
+  const monthData = handleGetMonth({ month: month });
+  monthData.rev = rev;
+  monthData.carriedDrafts = carriedCount;
+  return monthData;
+}
+
+function handleUpsertRegular(data) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, SHEETS.REGULAR);
+
+  const id = sanitizeId(data.id) || Utilities.getUuid();
+  const rowIndex = findRowById(sheet, id);
+  const ts = nowIso();
+
+  let existing = null;
+  if (rowIndex > 0) {
+    existing = rowToRegular(
+      sheet.getRange(rowIndex, 1, 1, 10).getValues()[0],
+      sheet.getRange(rowIndex, 1, 1, 10).getDisplayValues()[0]
+    );
+  }
+
+  const month = normalizeMonth(data.month !== undefined ? data.month : (existing && existing.month));
+  if (!month) throw new Error('INVALID_MONTH');
+
+  const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_PERIODS, '5-20');
+  const kind = normalizeEnum(data.kind !== undefined ? data.kind : (existing && existing.kind), ['salary', 'expense'], 'expense');
+  const day = toInt(data.day !== undefined ? data.day : (existing ? existing.day : (period === '5-20' ? 5 : 20)), 1);
+  const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
+  if (!title) throw new Error('EMPTY_TITLE');
+
+  const amount = toNonNegativeNumber(data.amount !== undefined ? data.amount : (existing ? existing.amount : 0), 0);
+  const status = normalizeEnum(data.status !== undefined ? data.status : (existing && existing.status), VALID_STATUSES, 'pending');
+  const sortOrder = toInt(data.sort_order !== undefined ? data.sort_order : (existing ? existing.sort_order : 99), 99);
+
+  const rowValues = [id, month, period, kind, day, title, amount, status, sortOrder, ts];
+  const targetRow = rowIndex > 0 ? rowIndex : sheet.getLastRow() + 1;
+  formatRegularRowRanges(sheet, targetRow, 1);
+  sheet.getRange(targetRow, 1, 1, 10).setValues([rowValues]);
+
+  SpreadsheetApp.flush();
+  const rev = bumpRev();
+  return {
+    rev: rev,
+    item: { id: id, month: month, period: period, kind: kind, day: day, title: title, amount: amount, status: status, sort_order: sortOrder, updated_at: ts },
+  };
+}
+
+function handleUpsertExtra(data) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, SHEETS.EXTRA);
+
+  const id = sanitizeId(data.id) || Utilities.getUuid();
+  const rowIndex = findRowById(sheet, id);
+  const ts = nowIso();
+
+  let existing = null;
+  if (rowIndex > 0) {
+    existing = rowToExtra(
+      sheet.getRange(rowIndex, 1, 1, 10).getValues()[0],
+      sheet.getRange(rowIndex, 1, 1, 10).getDisplayValues()[0]
+    );
+  }
+
+  const month = normalizeMonth(data.month !== undefined ? data.month : (existing && existing.month));
+  if (!month) throw new Error('INVALID_MONTH');
+
+  const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_EXTRA_PERIODS, 'draft');
+  const kind = normalizeEnum(data.kind !== undefined ? data.kind : (existing && existing.kind), ['expense', 'income'], 'expense');
+  const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
+  if (!title) throw new Error('EMPTY_TITLE');
+
+  let amountCell = '';
+  let amountOut = null;
+  const rawAmount = data.amount !== undefined ? data.amount : (existing ? existing.amount : null);
+  if (rawAmount !== null && rawAmount !== '' && rawAmount !== undefined) {
+    amountOut = toNonNegativeNumber(rawAmount, 0);
+    amountCell = amountOut;
+  }
+
+  const status = normalizeEnum(data.status !== undefined ? data.status : (existing && existing.status), VALID_STATUSES, 'pending');
+  const note = String(data.note !== undefined ? data.note : (existing ? existing.note : '')).trim();
+  const createdAt = (existing && existing.created_at) || (data.created_at ? String(data.created_at) : ts);
+
+  const rowValues = [id, month, period, kind, title, amountCell, status, note, createdAt, ts];
+  const targetRow = rowIndex > 0 ? rowIndex : sheet.getLastRow() + 1;
+  formatExtraRowRanges(sheet, targetRow, 1);
+  sheet.getRange(targetRow, 1, 1, 10).setValues([rowValues]);
+
+  SpreadsheetApp.flush();
+  const rev = bumpRev();
+  return {
+    rev: rev,
+    item: {
+      id: id, month: month, period: period, kind: kind, title: title,
+      amount: amountOut, status: status, note: note, created_at: createdAt, updated_at: ts,
+    },
+  };
+}
+
+function handleUpsertDebt(data) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, SHEETS.DEBTS);
+
+  const id = sanitizeId(data.id) || Utilities.getUuid();
+  const rowIndex = findRowById(sheet, id);
+  const ts = nowIso();
+
+  let existing = null;
+  if (rowIndex > 0) {
+    existing = rowToDebt(
+      sheet.getRange(rowIndex, 1, 1, 8).getValues()[0],
+      sheet.getRange(rowIndex, 1, 1, 8).getDisplayValues()[0]
+    );
+  }
+
+  const name = String(data.name !== undefined ? data.name : (existing ? existing.name : '')).trim();
+  if (!name) throw new Error('EMPTY_NAME');
+
+  const amount = toNonNegativeNumber(data.amount !== undefined ? data.amount : (existing ? existing.amount : 0), 0);
+  const isMortgage = toBool(data.is_mortgage !== undefined ? data.is_mortgage : (existing ? existing.is_mortgage : false));
+  const sortOrder = toInt(data.sort_order !== undefined ? data.sort_order : (existing ? existing.sort_order : sheet.getLastRow()), 1);
+  const isActive = toBool(data.is_active !== undefined ? data.is_active : (existing ? existing.is_active : true));
+  const note = String(data.note !== undefined ? data.note : (existing ? existing.note : '')).trim();
+
+  const rowValues = [id, name, amount, isMortgage, sortOrder, isActive, note, ts];
+  const targetRow = rowIndex > 0 ? rowIndex : sheet.getLastRow() + 1;
+  formatDebtRowRanges(sheet, targetRow, 1);
+  sheet.getRange(targetRow, 1, 1, 8).setValues([rowValues]);
+
+  SpreadsheetApp.flush();
+  const rev = bumpRev();
+  return {
+    rev: rev,
+    item: { id: id, name: name, amount: amount, is_mortgage: isMortgage, sort_order: sortOrder, is_active: isActive, note: note, updated_at: ts },
+  };
+}
+
+function handleUpsertTemplate(data) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, SHEETS.TEMPLATES);
+
+  const id = sanitizeId(data.id) || Utilities.getUuid();
+  const rowIndex = findRowById(sheet, id);
+
+  let existing = null;
+  if (rowIndex > 0) {
+    existing = rowToTemplate(
+      sheet.getRange(rowIndex, 1, 1, 7).getValues()[0],
+      sheet.getRange(rowIndex, 1, 1, 7).getDisplayValues()[0]
+    );
+  }
+
+  const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_PERIODS, '5-20');
+  const day = toInt(data.day !== undefined ? data.day : (existing ? existing.day : (period === '5-20' ? 5 : 20)), 1);
+  const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
+  if (!title) throw new Error('EMPTY_TITLE');
+
+  const defaultAmount = toNonNegativeNumber(data.default_amount !== undefined ? data.default_amount : (existing ? existing.default_amount : 0), 0);
+  const sortOrder = toInt(data.sort_order !== undefined ? data.sort_order : (existing ? existing.sort_order : sheet.getLastRow()), 1);
+  const isActive = toBool(data.is_active !== undefined ? data.is_active : (existing ? existing.is_active : true));
+
+  const rowValues = [id, period, day, title, defaultAmount, sortOrder, isActive];
+  const targetRow = rowIndex > 0 ? rowIndex : sheet.getLastRow() + 1;
+  formatTemplateRowRanges(sheet, targetRow, 1);
+  sheet.getRange(targetRow, 1, 1, 7).setValues([rowValues]);
+
+  SpreadsheetApp.flush();
+  const rev = bumpRev();
+  return {
+    rev: rev,
+    item: { id: id, period: period, day: day, title: title, default_amount: defaultAmount, sort_order: sortOrder, is_active: isActive },
+  };
+}
+
+function handleDeleteById(sheetName, id) {
+  const cleanId = sanitizeId(id);
+  if (!cleanId) throw new Error('MISSING_ID');
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, sheetName);
+  const rowIndex = findRowById(sheet, cleanId);
+  if (rowIndex > 0) {
+    sheet.deleteRow(rowIndex);
+    SpreadsheetApp.flush();
+  }
+  const rev = bumpRev();
+  return { rev: rev, deleted: rowIndex > 0, id: cleanId };
+}
+
+function handleSyncBatch(data) {
+  const ops = Array.isArray(data.ops) ? data.ops : [];
+  const results = [];
+  for (var i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!op || !op.action || op.action === 'syncBatch') continue;
+    results.push({
+      opId: op.opId || null,
+      result: dispatchWriteAction(op.action, op.data || {}),
+    });
+  }
+  return { rev: getRev(), count: results.length, results: results };
+}
+
+// ============================================================================
+// Чтение листов (гибрид getValues + getDisplayValues против автоформата дат/строк)
+// ============================================================================
+
+function readDebts(ss) {
+  const sheet = ss.getSheetByName(SHEETS.DEBTS);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const n = sheet.getLastRow() - 1;
+  const raw = sheet.getRange(2, 1, n, 8).getValues();
+  const disp = sheet.getRange(2, 1, n, 8).getDisplayValues();
+  const out = [];
+  for (var i = 0; i < n; i++) {
+    if (!String(disp[i][0]).trim()) continue;
+    out.push(rowToDebt(raw[i], disp[i]));
+  }
+  return out.sort(function (a, b) { return a.sort_order - b.sort_order; });
+}
+
+function readTemplates(ss) {
+  const sheet = ss.getSheetByName(SHEETS.TEMPLATES);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const n = sheet.getLastRow() - 1;
+  const raw = sheet.getRange(2, 1, n, 7).getValues();
+  const disp = sheet.getRange(2, 1, n, 7).getDisplayValues();
+  const out = [];
+  for (var i = 0; i < n; i++) {
+    if (!String(disp[i][0]).trim()) continue;
+    out.push(rowToTemplate(raw[i], disp[i]));
+  }
+  return out.sort(sortByOrderAndDay);
+}
+
+function readRegular(ss) {
+  const sheet = ss.getSheetByName(SHEETS.REGULAR);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const n = sheet.getLastRow() - 1;
+  const raw = sheet.getRange(2, 1, n, 10).getValues();
+  const disp = sheet.getRange(2, 1, n, 10).getDisplayValues();
+  const out = [];
+  for (var i = 0; i < n; i++) {
+    if (!String(disp[i][0]).trim()) continue;
+    out.push(rowToRegular(raw[i], disp[i]));
+  }
+  return out;
+}
+
+function readExtra(ss) {
+  const sheet = ss.getSheetByName(SHEETS.EXTRA);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const n = sheet.getLastRow() - 1;
+  const raw = sheet.getRange(2, 1, n, 10).getValues();
+  const disp = sheet.getRange(2, 1, n, 10).getDisplayValues();
+  const out = [];
+  for (var i = 0; i < n; i++) {
+    if (!String(disp[i][0]).trim()) continue;
+    out.push(rowToExtra(raw[i], disp[i]));
+  }
+  return out;
+}
+
+function rowToDebt(raw, disp) {
+  return {
+    id: String(disp[0]).trim(),
+    name: String(disp[1]).trim(),
+    amount: toNonNegativeNumber(raw[2], 0),
+    is_mortgage: toBool(raw[3]),
+    sort_order: toInt(raw[4], 1),
+    is_active: toBool(raw[5]),
+    note: String(disp[6]).trim(),
+    updated_at: String(disp[7]).trim(),
+  };
+}
+
+function rowToTemplate(raw, disp) {
+  return {
+    id: String(disp[0]).trim(),
+    period: normalizeEnum(String(disp[1]).trim(), VALID_PERIODS, '5-20'),
+    day: toInt(raw[2], 1),
+    title: String(disp[3]).trim(),
+    default_amount: toNonNegativeNumber(raw[4], 0),
+    sort_order: toInt(raw[5], 1),
+    is_active: toBool(raw[6]),
+  };
+}
+
+function rowToRegular(raw, disp) {
+  return {
+    id: String(disp[0]).trim(),
+    month: normalizeMonth(disp[1]) || String(disp[1]).trim(),
+    period: normalizeEnum(String(disp[2]).trim(), VALID_PERIODS, '5-20'),
+    kind: normalizeEnum(String(disp[3]).trim(), ['salary', 'expense'], 'expense'),
+    day: toInt(raw[4], 1),
+    title: String(disp[5]).trim(),
+    amount: toNonNegativeNumber(raw[6], 0),
+    status: normalizeEnum(String(disp[7]).trim(), VALID_STATUSES, 'pending'),
+    sort_order: toInt(raw[8], 1),
+    updated_at: String(disp[9]).trim(),
+  };
+}
+
+function rowToExtra(raw, disp) {
+  const hasAmount = raw[5] !== '' && raw[5] !== null && raw[5] !== undefined;
+  return {
+    id: String(disp[0]).trim(),
+    month: normalizeMonth(disp[1]) || String(disp[1]).trim(),
+    period: normalizeEnum(String(disp[2]).trim(), VALID_EXTRA_PERIODS, 'draft'),
+    kind: normalizeEnum(String(disp[3]).trim(), ['expense', 'income'], 'expense'),
+    title: String(disp[4]).trim(),
+    amount: hasAmount ? toNonNegativeNumber(raw[5], 0) : null,
+    status: normalizeEnum(String(disp[6]).trim(), VALID_STATUSES, 'pending'),
+    note: String(disp[7]).trim(),
+    created_at: String(disp[8]).trim(),
+    updated_at: String(disp[9]).trim(),
+  };
+}
+
+// ============================================================================
+// Форматирование строк перед записью (защита от автоконвертации в Sheets)
+// ============================================================================
+
+function formatRegularRowRanges(sheet, startRow, numRows) {
+  sheet.getRange(startRow, 1, numRows, 4).setNumberFormat('@');
+  sheet.getRange(startRow, 5, numRows, 1).setNumberFormat('0');
+  sheet.getRange(startRow, 6, numRows, 1).setNumberFormat('@');
+  sheet.getRange(startRow, 7, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 8, numRows, 1).setNumberFormat('@');
+  sheet.getRange(startRow, 9, numRows, 1).setNumberFormat('0');
+  sheet.getRange(startRow, 10, numRows, 1).setNumberFormat('@');
+}
+
+function formatExtraRowRanges(sheet, startRow, numRows) {
+  sheet.getRange(startRow, 1, numRows, 5).setNumberFormat('@');
+  sheet.getRange(startRow, 6, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 7, numRows, 4).setNumberFormat('@');
+}
+
+function formatDebtRowRanges(sheet, startRow, numRows) {
+  sheet.getRange(startRow, 1, numRows, 2).setNumberFormat('@');
+  sheet.getRange(startRow, 3, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 5, numRows, 1).setNumberFormat('0');
+  sheet.getRange(startRow, 7, numRows, 2).setNumberFormat('@');
+}
+
+function formatTemplateRowRanges(sheet, startRow, numRows) {
+  sheet.getRange(startRow, 1, numRows, 2).setNumberFormat('@');
+  sheet.getRange(startRow, 3, numRows, 1).setNumberFormat('0');
+  sheet.getRange(startRow, 4, numRows, 1).setNumberFormat('@');
+  sheet.getRange(startRow, 5, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 6, numRows, 1).setNumberFormat('0');
+}
+
+// ============================================================================
+// Утилиты
+// ============================================================================
+
+function findRowById(sheet, id) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+  const finder = sheet
+    .getRange(2, 1, lastRow - 1, 1)
+    .createTextFinder(String(id))
+    .matchEntireCell(true);
+  const found = finder.findNext();
+  return found ? found.getRow() : -1;
+}
+
+function getSheetOrThrow(ss, name) {
+  const sheet = ss.getSheetByName(name);
+  if (!sheet) throw new Error('SHEET_NOT_FOUND: ' + name);
+  return sheet;
+}
+
+function getRev() {
+  const v = PropertiesService.getScriptProperties().getProperty('DATA_REV');
+  return v ? parseInt(v, 10) : 1;
+}
+
+function bumpRev() {
+  const props = PropertiesService.getScriptProperties();
+  const next = getRev() + 1;
+  props.setProperty('DATA_REV', String(next));
+  return next;
+}
+
+function nowIso() {
+  return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ssXXX");
+}
+
+function currentMonthIso() {
+  return Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
+}
+
+function normalizeMonth(val) {
+  if (!val) return null;
+  const s = String(val).trim();
+  return /^\d{4}-\d{2}$/.test(s) ? s : null;
+}
+
+function getPrevMonth(monthStr) {
+  const parts = monthStr.split('-');
+  let y = parseInt(parts[0], 10);
+  let m = parseInt(parts[1], 10) - 1;
+  if (m < 1) { m = 12; y -= 1; }
+  return y + '-' + String(m).padStart(2, '0');
+}
+
+function normalizeEnum(val, allowed, fallback) {
+  const s = String(val || '').trim();
+  return allowed.indexOf(s) >= 0 ? s : fallback;
+}
+
+function sanitizeId(val) {
+  if (!val) return '';
+  return String(val).trim().slice(0, 64);
+}
+
+function toNonNegativeNumber(val, fallback) {
+  if (typeof val === 'number' && !isNaN(val)) return round2(Math.max(0, val));
+  const cleaned = String(val === null || val === undefined ? '' : val)
+    .replace(/\s+/g, '')
+    .replace(',', '.');
+  const n = parseFloat(cleaned);
+  return isNaN(n) ? fallback : round2(Math.max(0, n));
+}
+
+function toInt(val, fallback) {
+  const n = parseInt(String(val), 10);
+  return isNaN(n) ? fallback : n;
+}
+
+function toBool(val) {
+  if (typeof val === 'boolean') return val;
+  const s = String(val || '').trim().toUpperCase();
+  return s === 'TRUE' || s === '1' || s === 'YES';
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function sortByOrderAndDay(a, b) {
+  if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+  return (a.day || 0) - (b.day || 0);
+}
+
+function constantTimeEquals(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
