@@ -218,11 +218,12 @@ class FinanceStore {
 
   startBackgroundSync() {
     window.addEventListener('online', () => {
+      if (!this.isConfigured()) return;
       this.flushQueue().then(() => this.refresh({ force: false }));
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && this.isConfigured()) {
         const now = Date.now();
         if (now - this._lastVisibilityCheck > 10000) {
           this._lastVisibilityCheck = now;
@@ -232,7 +233,7 @@ class FinanceStore {
     });
 
     setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+      if (document.visibilityState === 'visible' && navigator.onLine && this.isConfigured()) {
         this.refresh({ force: false });
       }
     }, POLL_INTERVAL_MS);
@@ -249,8 +250,10 @@ class FinanceStore {
       return;
     }
     if (!this.isConfigured()) {
-      this.state.syncStatus = 'unconfigured';
-      this.emit();
+      if (this.state.syncStatus !== 'unconfigured') {
+        this.state.syncStatus = 'unconfigured';
+        this.emit();
+      }
       return;
     }
     if (!navigator.onLine) {

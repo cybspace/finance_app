@@ -103,6 +103,9 @@ function render(state) {
   } else if (state.tab === 'debts') {
     renderDebtsTab(mainEl, state);
   } else {
+    if (document.activeElement && document.activeElement.closest('#config-form')) {
+      return;
+    }
     renderSettingsTab(mainEl, state);
   }
 }

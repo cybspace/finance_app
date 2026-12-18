@@ -45,8 +45,38 @@ function renderTemplateGroup(templates, period, title) {
   `;
 }
 
+const DRAFT_KEY = 'fin_v2_cfg_draft';
+
+function readConfigDraft() {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveConfigDraft(url, token) {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ url, token }));
+  } catch {
+    // ignore
+  }
+}
+
+function clearConfigDraft() {
+  try {
+    sessionStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function renderSettingsTab(container, state) {
   const cfg = store.config;
+  const draft = readConfigDraft();
+  const urlVal = draft ? draft.url : cfg.url;
+  const tokenVal = draft ? draft.token : cfg.token;
 
   container.innerHTML = `
     <section class="card">
@@ -68,11 +98,11 @@ export function renderSettingsTab(container, state) {
       <form id="config-form" class="settings-pad">
         <div class="form-group">
           <label class="form-label" for="cfg-url">Apps Script Web App URL</label>
-          <input id="cfg-url" class="input" type="url" value="${escapeHtml(cfg.url)}" placeholder="https://script.google.com/macros/s/.../exec">
+          <input id="cfg-url" class="input" type="url" value="${escapeHtml(urlVal)}" placeholder="https://script.google.com/macros/s/.../exec">
         </div>
         <div class="form-group">
           <label class="form-label" for="cfg-token">API Token</label>
-          <input id="cfg-token" class="input" type="password" value="${escapeHtml(cfg.token)}" placeholder="Секретный токен из initApiToken()">
+          <input id="cfg-token" class="input" type="password" value="${escapeHtml(tokenVal)}" placeholder="Секретный токен из initApiToken()">
         </div>
         <div class="modal-actions" style="margin-top:8px;">
           <button type="submit" class="btn btn-primary" id="btn-save-cfg">Проверить и сохранить</button>
@@ -112,10 +142,16 @@ export function renderSettingsTab(container, state) {
     });
   });
 
+  const urlInput = container.querySelector('#cfg-url');
+  const tokenInput = container.querySelector('#cfg-token');
+  const onDraftInput = () => saveConfigDraft(urlInput.value, tokenInput.value);
+  urlInput?.addEventListener('input', onDraftInput);
+  tokenInput?.addEventListener('input', onDraftInput);
+
   container.querySelector('#config-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const url = container.querySelector('#cfg-url').value.trim();
-    const token = container.querySelector('#cfg-token').value.trim();
+    const url = urlInput.value.trim();
+    const token = tokenInput.value.trim();
     const btn = container.querySelector('#btn-save-cfg');
 
     if (!url || !token) {
@@ -126,6 +162,7 @@ export function renderSettingsTab(container, state) {
     btn.textContent = 'Проверяем...';
     try {
       await store.testConnection(url, token);
+      clearConfigDraft();
       store.saveConfig({ url, token, demoMode: false });
       showToast('Подключение успешно!', 'success');
       await store.refresh({ force: true });
