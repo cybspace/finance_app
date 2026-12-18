@@ -11,6 +11,7 @@ import {
 } from './calc.js';
 import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
+import { getTelegramUser, isTelegramMiniApp } from './telegram.js';
 
 function renderTemplateGroup(templates, period, title) {
   const list = templates.filter((t) => t.period === period);
@@ -46,7 +47,7 @@ function renderTemplateGroup(templates, period, title) {
 }
 
 const DRAFT_KEY = 'fin_v2_cfg_draft';
-export const APP_VERSION = 'v2.0.2';
+export const APP_VERSION = 'v2.1.0';
 
 export function readConfigDraft() {
   try {
@@ -82,6 +83,16 @@ export function renderSettingsTab(container, state) {
   const draft = readConfigDraft();
   const urlVal = draft ? draft.url : cfg.url;
   const tokenVal = draft ? draft.token : cfg.token;
+  const inTma = isTelegramMiniApp();
+  const tgUser = getTelegramUser();
+
+  const tgBannerHtml = inTma
+    ? `<div class="settings-pad" style="padding-bottom:0;">
+        <div class="banner info">
+          <span>Telegram Mini App${tgUser ? ` · ${escapeHtml(tgUser.first_name || '')} (ID: <strong>${escapeHtml(String(tgUser.id))}</strong>)` : ''} — вход по подписи Telegram</span>
+        </div>
+      </div>`
+    : '';
 
   container.innerHTML = `
     <section class="card">
@@ -100,15 +111,20 @@ export function renderSettingsTab(container, state) {
       <div class="section-header">
         <div class="section-title">Подключение к Google Sheets</div>
       </div>
+      ${tgBannerHtml}
       <form id="config-form" class="settings-pad">
         <div class="form-group">
           <label class="form-label" for="cfg-url">Apps Script Web App URL</label>
           <input id="cfg-url" class="input" type="url" value="${escapeHtml(urlVal)}" placeholder="https://script.google.com/macros/s/.../exec">
         </div>
-        <div class="form-group">
-          <label class="form-label" for="cfg-token">API Token</label>
-          <input id="cfg-token" class="input" type="password" value="${escapeHtml(tokenVal)}" placeholder="Секретный токен из initApiToken()">
-        </div>
+        ${
+          inTma
+            ? `<p class="helper-text" style="margin-bottom:12px;">В Telegram API Token не требуется — сервер проверяет криптоподпись Telegram и ваш ID (${tgUser ? escapeHtml(String(tgUser.id)) : '—'}).</p>`
+            : `<div class="form-group">
+                <label class="form-label" for="cfg-token">API Token</label>
+                <input id="cfg-token" class="input" type="password" value="${escapeHtml(tokenVal)}" placeholder="Секретный токен из initApiToken()">
+              </div>`
+        }
         <div class="modal-actions" style="margin-top:8px;">
           <button type="submit" class="btn btn-primary" id="btn-save-cfg">Проверить и сохранить</button>
         </div>
@@ -116,11 +132,18 @@ export function renderSettingsTab(container, state) {
 
       ${
         store.isConfigured()
-          ? `<div class="settings-pad" style="border-top:1px solid var(--border);">
-              <button type="button" class="btn btn-secondary btn-block" id="btn-copy-invite">
-                Скопировать ссылку для второго телефона
+          ? `<div class="settings-pad" style="border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              ${
+                cfg.token
+                  ? `<button type="button" class="btn btn-secondary btn-block" id="btn-copy-invite">
+                      Скопировать ссылку для второго телефона (PWA)
+                    </button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-secondary btn-block" id="btn-copy-tma-url">
+                Скопировать URL для Telegram (@BotFather)
               </button>
-              <p class="helper-text">Отправьте ссылку в мессенджер (например, супруге) — настройки применятся в один клик, а ссылка очистится из адресной строки.</p>
+              <p class="helper-text">URL для @BotFather содержит только адрес Apps Script (без токена) — авторизация в Telegram идёт автоматически по подписи.</p>
             </div>`
           : ''
       }
@@ -150,7 +173,7 @@ export function renderSettingsTab(container, state) {
 
   const urlInput = container.querySelector('#cfg-url');
   const tokenInput = container.querySelector('#cfg-token');
-  const onDraftInput = () => saveConfigDraft(urlInput.value, tokenInput.value);
+  const onDraftInput = () => saveConfigDraft(urlInput ? urlInput.value : '', tokenInput ? tokenInput.value : cfg.token);
   ['input', 'change', 'blur'].forEach((evt) => {
     urlInput?.addEventListener(evt, onDraftInput);
     tokenInput?.addEventListener(evt, onDraftInput);
@@ -158,24 +181,24 @@ export function renderSettingsTab(container, state) {
 
   container.querySelector('#config-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const url = urlInput.value.trim();
-    const token = tokenInput.value.trim();
+    const url = (urlInput ? urlInput.value : '').trim();
+    const token = (tokenInput ? tokenInput.value : cfg.token).trim();
     const btn = container.querySelector('#btn-save-cfg');
 
-    if (!url || !token) {
-      return showToast('Укажите и URL, и API Token', 'error');
+    if (!url || (!inTma && !token)) {
+      return showToast(inTma ? 'Укажите Apps Script Web App URL' : 'Укажите и URL, и API Token', 'error');
     }
 
     btn.disabled = true;
     btn.textContent = 'Проверяем...';
     try {
-      await store.testConnection(url, token);
+      await store.testConnection(url, inTma ? '' : token);
       clearConfigDraft();
       store.saveConfig({ url, token, demoMode: false });
       showToast('Подключение успешно!', 'success');
       await store.refresh({ force: true });
     } catch (err) {
-      showToast(err.message || 'Не удалось подключиться', 'error', 4000);
+      showToast(err.message || 'Не удалось подключиться', 'error', 5000);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Проверить и сохранить';
@@ -190,6 +213,17 @@ export function renderSettingsTab(container, state) {
       showToast('Ссылка скопирована в буфер', 'success');
     } catch {
       prompt('Скопируйте ссылку для второго телефона:', link);
+    }
+  });
+
+  container.querySelector('#btn-copy-tma-url')?.addEventListener('click', async () => {
+    const link = store.buildTelegramMiniAppUrl();
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast('URL для @BotFather скопирован', 'success');
+    } catch {
+      prompt('Скопируйте URL для @BotFather:', link);
     }
   });
 

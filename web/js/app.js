@@ -5,6 +5,7 @@
 import { escapeHtml, formatMonthLabel, shiftMonth } from './calc.js';
 import { showToast } from './modal.js';
 import { store } from './store.js';
+import { initTelegramApp, isTelegramMiniApp } from './telegram.js';
 import { openDebtModal, renderDebtsTab } from './ui-debts.js';
 import { openExtraModal, renderMonthTab } from './ui-month.js';
 import { openTemplateModal, readConfigDraft, renderSettingsTab } from './ui-settings.js';
@@ -129,6 +130,9 @@ fabEl.addEventListener('click', () => {
   }
 });
 
+// Инициализация Telegram Mini App (если открыто внутри Telegram)
+initTelegramApp();
+
 // Регистрация Service Worker (с принудительной проверкой обновлений)
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -143,7 +147,7 @@ if ('serviceWorker' in navigator) {
 store.subscribe(render);
 
 const invited = store.applyInviteFromHash();
-if (invited) {
+if (invited && !isTelegramMiniApp()) {
   showToast('Настройки подключены по ссылке!', 'success');
 } else if (!store.isConfigured() && !store.isDemo()) {
   const draft = readConfigDraft();

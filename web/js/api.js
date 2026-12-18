@@ -13,13 +13,17 @@ export class ApiError extends Error {
   }
 }
 
-export async function callGasApi({ url, token, action, data = {} }) {
-  if (!url || !token) {
-    throw new ApiError('Не настроены URL и токен сервера', 'NOT_CONFIGURED');
+export async function callGasApi({ url, token = '', tgInitData = '', action, data = {} }) {
+  if (!url || (!token && !tgInitData)) {
+    throw new ApiError('Не настроены параметры подключения к серверу', 'NOT_CONFIGURED');
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  const requestBody = tgInitData
+    ? { tgInitData, action, data }
+    : { token, action, data };
 
   try {
     const res = await fetch(url, {
@@ -28,7 +32,7 @@ export async function callGasApi({ url, token, action, data = {} }) {
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: JSON.stringify({ token, action, data }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
 
@@ -54,6 +58,22 @@ export async function callGasApi({ url, token, action, data = {} }) {
       const code = parsed.error || 'SERVER_ERROR';
       if (code === 'UNAUTHORIZED') {
         throw new ApiError('Неверный API Token', 'UNAUTHORIZED');
+      }
+      if (code === 'TG_NOT_CONFIGURED') {
+        throw new ApiError('В Apps Script не задан TG_BOT_TOKEN (Настройки проекта → Свойства скрипта)', code);
+      }
+      if (code === 'TG_AUTH_EXPIRED') {
+        throw new ApiError('Сессия Telegram устарела — закройте и откройте Mini App заново', code);
+      }
+      if (code === 'TG_INVALID_SIGNATURE') {
+        throw new ApiError('Неверная подпись Telegram. Проверьте TG_BOT_TOKEN в Apps Script.', code);
+      }
+      if (code.startsWith('TG_USER_NOT_ALLOWED:')) {
+        const uid = code.split(':')[1] || '';
+        throw new ApiError(
+          `Доступ закрыт. Добавьте ваш Telegram ID (${uid}) в TG_ALLOWED_USER_IDS в Apps Script.`,
+          'TG_USER_NOT_ALLOWED'
+        );
       }
       if (code === 'SERVER_BUSY') {
         throw new ApiError('Таблица занята другим запросом, повторите через секунду', 'SERVER_BUSY');

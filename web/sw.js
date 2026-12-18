@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finance-pwa-v2.0.2';
+const CACHE_NAME = 'finance-pwa-v2.1.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   './icon-192.png',
   './icon-512.png',
   './js/calc.js',
+  './js/telegram.js',
   './js/api.js',
   './js/store.js',
   './js/modal.js',
@@ -44,11 +45,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Google Apps Script API — всегда только сеть (Network-Only)
+  // Google Apps Script API и Telegram SDK — всегда только сеть (Network-Only)
   if (
     event.request.method !== 'GET' ||
     url.hostname.endsWith('script.google.com') ||
-    url.hostname.endsWith('script.googleusercontent.com')
+    url.hostname.endsWith('script.googleusercontent.com') ||
+    url.hostname.endsWith('telegram.org')
   ) {
     return;
   }

@@ -23,6 +23,7 @@ const SHEETS = {
 const VALID_PERIODS = ['5-20', '20-5'];
 const VALID_EXTRA_PERIODS = ['5-20', '20-5', 'draft'];
 const VALID_STATUSES = ['pending', 'reserved', 'paid'];
+const TG_AUTH_MAX_AGE_SEC = 86400; // 24 часа
 
 // ============================================================================
 // Служебные функции (запускаются вручную из редактора Apps Script)
@@ -59,6 +60,20 @@ function rotateApiToken() {
   return token;
 }
 
+/**
+ * Быстрая проверка настроек Telegram Mini App в Script Properties.
+ * Задайте в «Настройки проекта -> Свойства скрипта»:
+ *   - TG_BOT_TOKEN: токен бота из @BotFather
+ *   - TG_ALLOWED_USER_IDS: Telegram ID пользователей через запятую (например, 123456789,987654321)
+ */
+function checkTelegramConfig() {
+  const props = PropertiesService.getScriptProperties();
+  const hasToken = Boolean(props.getProperty('TG_BOT_TOKEN'));
+  const allowed = props.getProperty('TG_ALLOWED_USER_IDS') || '(не задан)';
+  Logger.log('TG_BOT_TOKEN задан: ' + hasToken);
+  Logger.log('TG_ALLOWED_USER_IDS: ' + allowed);
+}
+
 // ============================================================================
 // Точки входа Web App
 // ============================================================================
@@ -84,12 +99,9 @@ function doPost(e) {
       return jsonResponse({ ok: false, data: null, error: 'INVALID_JSON' });
     }
 
-    const expectedToken = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
-    if (!expectedToken) {
-      return jsonResponse({ ok: false, data: null, error: 'SERVER_TOKEN_NOT_CONFIGURED' });
-    }
-    if (!payload || typeof payload.token !== 'string' || !constantTimeEquals(payload.token, expectedToken)) {
-      return jsonResponse({ ok: false, data: null, error: 'UNAUTHORIZED' });
+    const auth = authenticateRequest(payload);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, data: null, error: auth.error });
     }
 
     const action = String(payload.action || '');
@@ -97,7 +109,11 @@ function doPost(e) {
 
     // Быстрые read-only действия без LockService
     if (action === 'ping') {
-      return jsonResponse({ ok: true, data: { rev: getRev(), now: nowIso() }, error: null });
+      return jsonResponse({
+        ok: true,
+        data: { rev: getRev(), now: nowIso(), authMode: auth.mode, tgUser: auth.tgUser || null },
+        error: null,
+      });
     }
     if (action === 'getMonth') {
       return jsonResponse({ ok: true, data: handleGetMonth(data), error: null });
@@ -740,4 +756,137 @@ function jsonResponse(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ============================================================================
+// Авторизация: API_TOKEN (PWA) или Telegram Mini App (initData HMAC-SHA256)
+// ============================================================================
+
+function authenticateRequest(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, error: 'UNAUTHORIZED' };
+  }
+
+  // 1. Авторизация через Telegram Mini App (initData)
+  if (typeof payload.tgInitData === 'string' && payload.tgInitData.trim() !== '') {
+    return validateTelegramInitData(payload.tgInitData.trim());
+  }
+
+  // 2. Классическая авторизация по API_TOKEN (PWA в браузере)
+  const expectedToken = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
+  if (!expectedToken) {
+    return { ok: false, error: 'SERVER_TOKEN_NOT_CONFIGURED' };
+  }
+  if (typeof payload.token !== 'string' || !constantTimeEquals(payload.token, expectedToken)) {
+    return { ok: false, error: 'UNAUTHORIZED' };
+  }
+  return { ok: true, mode: 'token' };
+}
+
+function validateTelegramInitData(initData) {
+  const props = PropertiesService.getScriptProperties();
+  const botToken = String(props.getProperty('TG_BOT_TOKEN') || '').trim();
+  if (!botToken) {
+    return { ok: false, error: 'TG_NOT_CONFIGURED' };
+  }
+
+  const params = parseQueryString(initData);
+  const receivedHash = String(params.hash || '').toLowerCase();
+  if (!receivedHash || !/^[0-9a-f]{64}$/.test(receivedHash)) {
+    return { ok: false, error: 'TG_INVALID_SIGNATURE' };
+  }
+
+  // Собираем data_check_string: все ключи кроме hash, отсортированные по коду символов
+  const keys = Object.keys(params)
+    .filter(function (k) { return k !== 'hash'; })
+    .sort(function (a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
+
+  const dataCheckString = keys
+    .map(function (k) { return k + '=' + params[k]; })
+    .join('\n');
+
+  // secret_key = HMAC_SHA256(data = bot_token, key = "WebAppData")
+  const secretKeyBytes = Utilities.computeHmacSha256Signature(
+    Utilities.newBlob(botToken).getBytes(),
+    Utilities.newBlob('WebAppData').getBytes()
+  );
+
+  // signature = HMAC_SHA256(data = data_check_string, key = secret_key)
+  const signatureBytes = Utilities.computeHmacSha256Signature(
+    Utilities.newBlob(dataCheckString).getBytes(),
+    secretKeyBytes
+  );
+
+  const calculatedHash = bytesToHex(signatureBytes);
+  if (!constantTimeEquals(calculatedHash, receivedHash)) {
+    return { ok: false, error: 'TG_INVALID_SIGNATURE' };
+  }
+
+  // Проверка свежести подписи (защита от replay-атак)
+  const authDate = parseInt(params.auth_date || '0', 10);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!authDate || Math.abs(nowSec - authDate) > TG_AUTH_MAX_AGE_SEC) {
+    return { ok: false, error: 'TG_AUTH_EXPIRED' };
+  }
+
+  // Разбираем пользователя и сверяем с белым списком TG_ALLOWED_USER_IDS
+  let tgUser = null;
+  if (params.user) {
+    try {
+      tgUser = JSON.parse(params.user);
+    } catch (e) {
+      return { ok: false, error: 'TG_INVALID_USER' };
+    }
+  }
+
+  const userId = tgUser && tgUser.id !== undefined ? String(tgUser.id) : '';
+  if (!userId) {
+    return { ok: false, error: 'TG_INVALID_USER' };
+  }
+
+  const allowedRaw = String(props.getProperty('TG_ALLOWED_USER_IDS') || '');
+  const allowedIds = allowedRaw
+    .split(/[\s,;]+/)
+    .map(function (s) { return s.trim(); })
+    .filter(function (s) { return s.length > 0; });
+
+  if (allowedIds.indexOf(userId) === -1) {
+    // Подпись уже проверена (это точно ваш бот), поэтому безопасно вернуть userId для удобной настройки
+    return { ok: false, error: 'TG_USER_NOT_ALLOWED:' + userId };
+  }
+
+  return {
+    ok: true,
+    mode: 'telegram',
+    tgUser: {
+      id: userId,
+      first_name: String(tgUser.first_name || ''),
+      username: String(tgUser.username || ''),
+    },
+  };
+}
+
+function parseQueryString(qs) {
+  const result = {};
+  const pairs = String(qs || '').split('&');
+  for (var i = 0; i < pairs.length; i++) {
+    const part = pairs[i];
+    if (!part) continue;
+    const eqIdx = part.indexOf('=');
+    const rawKey = eqIdx >= 0 ? part.slice(0, eqIdx) : part;
+    const rawVal = eqIdx >= 0 ? part.slice(eqIdx + 1) : '';
+    const key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    const val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+    result[key] = val;
+  }
+  return result;
+}
+
+function bytesToHex(bytes) {
+  let hex = '';
+  for (var i = 0; i < bytes.length; i++) {
+    const b = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
 }

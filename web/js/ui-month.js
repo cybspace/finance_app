@@ -17,6 +17,7 @@ import {
 } from './calc.js';
 import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
+import { haptic } from './telegram.js';
 
 function statusIconSvg(status) {
   if (status === 'paid') {
@@ -316,6 +317,7 @@ function bindMonthEvents(container, state) {
     btn.addEventListener('click', () => {
       const item = state.regular.find((r) => r.id === btn.dataset.cycleRegular);
       if (!item) return;
+      haptic('light');
       const next = nextStatus(item.status);
       store.upsertRegular({ id: item.id, status: next });
     });
@@ -372,6 +374,7 @@ function bindMonthEvents(container, state) {
     btn.addEventListener('click', () => {
       const item = state.extra.find((e) => e.id === btn.dataset.cycleExtra);
       if (!item) return;
+      haptic('light');
       store.upsertExtra({ id: item.id, status: nextStatus(item.status) });
     });
   });

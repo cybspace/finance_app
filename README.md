@@ -54,8 +54,11 @@
 
 ## API бэкенда (`gas/Code.gs`)
 
-Единая точка входа `doPost(e)` принимает `POST` с `Content-Type: text/plain;charset=utf-8` (Simple Request без CORS preflight) и JSON-телом `{ token, action, data }`.
+Единая точка входа `doPost(e)` принимает `POST` с `Content-Type: text/plain;charset=utf-8` (Simple Request без CORS preflight) и JSON-телом `{ token, action, data }` (для PWA) либо `{ tgInitData, action, data }` (для Telegram Mini App).
 
+- **Авторизация:**
+  - **PWA:** проверка `token === API_TOKEN`.
+  - **Telegram Mini App:** криптографическая проверка `HMAC-SHA256` подписи `tgInitData` по `TG_BOT_TOKEN`, проверка свежести `auth_date` (<= 24 ч) и проверка `user.id` по белому списку `TG_ALLOWED_USER_IDS`.
 - **Чтение:** `ping`, `getMonth` (поддерживает `knownRev` для быстрого ответа `{ unchanged: true }` без чтения таблицы).
 - **Запись (под `LockService` + инкремент `DATA_REV`):**
   - `initMonth` — идемпотентное создание месяца из `Templates` + опциональный перенос черновиков (`carryDraftsFromMonth`) + обновление `Dashboard!B1`.
@@ -64,7 +67,7 @@
   - `upsertDebt` / `deleteDebt`
   - `upsertTemplate` / `deleteTemplate`
   - `syncBatch` — последовательное выполнение накопленной офлайн-очереди за один запрос.
-- **Служебные функции в редакторе Apps Script:** `initApiToken()` (создаёт и выводит `API_TOKEN`), `rotateApiToken()` (перевыпуск токена).
+- **Служебные функции в редакторе Apps Script:** `initApiToken()`, `rotateApiToken()`, `checkTelegramConfig()`.
 
 ---
 
@@ -93,6 +96,21 @@
    - **Android (Chrome):** *Меню `⋮` → Установить приложение*.
 3. Для второго телефона нажмите в приложении **«Скопировать ссылку для второго телефона»** и отправьте её — при открытии настройки применятся автоматически, а параметры сразу удалятся из адресной строки.
 
+### 4. Подключить Telegram Mini App (опционально, работает параллельно с PWA)
+1. В Telegram откройте **@BotFather** → `/newbot` (создайте приватного семейного бота и скопируйте **Bot Token**).
+2. В Google Apps Script:
+   - Обновите `Code.gs` из репозитория и сделайте **Управление развёртываниями → Редактировать → Новая версия**.
+   - Откройте **Настройки проекта (шестерёнка слева) → Свойства скрипта (Script Properties)** и добавьте два свойства:
+     - `TG_BOT_TOKEN` = токен бота из `@BotFather`
+     - `TG_ALLOWED_USER_IDS` = ваши Telegram ID через запятую (например, `123456789,987654321`)
+     *(Если не знаете свой ID — сначала оставьте пустым и откройте Mini App: приложение само покажет ваш точный Telegram ID в сообщении об ошибке доступа.)*
+3. В уже подключённом PWA откройте вкладку **Шаблон** → нажмите **«Скопировать URL для Telegram (@BotFather)»** (получится ссылка вида `https://cybspace.github.io/finance_app/?api=https%3A%2F%2Fscript.google.com%2F...`).
+4. В **@BotFather** настройте кнопку меню бота:
+   - `/mybots` → ваш бот → **Bot Settings → Menu Button → Configure menu button**
+   - Вставьте скопированный URL и название кнопки (например, `Финансы`).
+   *(Либо создайте Direct Link Mini App через `/newapp` с тем же URL.)*
+5. Откройте бота в Telegram и нажмите кнопку меню — приложение откроется с автоматической авторизацией без ввода токена, в теме Telegram и с нативной кнопкой «Назад».
+
 ---
 
 ## Локальный запуск на ПК
@@ -119,7 +137,8 @@ finance_app/
 │   ├── icon.svg / *.png     # Иконки для iOS и Android
 │   └── js/
 │       ├── calc.js          # Расчёты периодов, долгов, форматирование и валидация
-│       ├── api.js           # HTTP-клиент Apps Script
+│       ├── telegram.js      # Telegram Mini App SDK (initData, тема, BackButton, haptics)
+│       ├── api.js           # HTTP-клиент Apps Script (API Token / Telegram initData)
 │       ├── store.js         # Состояние, localStorage-кэш, офлайн-очередь, синхронизация
 │       ├── modal.js         # Bottom-sheet модальные окна и toast-уведомления
 │       ├── ui-month.js      # Экран «Месяц» (5–20, 20–5, доп. траты и черновики)

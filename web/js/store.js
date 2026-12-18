@@ -4,6 +4,7 @@
 
 import { callGasApi } from './api.js';
 import { generateUuid, getCurrentMonth, round2, shiftMonth } from './calc.js';
+import { getTelegramInitData, isTelegramMiniApp } from './telegram.js';
 
 const STORAGE_KEYS = {
   CONFIG: 'fin_v2_config',
@@ -97,33 +98,62 @@ class FinanceStore {
   }
 
   isConfigured() {
-    return Boolean(this.config.url && this.config.token && !this.config.demoMode);
+    if (this.config.demoMode) return false;
+    return Boolean(this.config.url && (this.config.token || isTelegramMiniApp()));
   }
 
   isDemo() {
     return Boolean(this.config.demoMode);
   }
 
+  getAuthParams() {
+    if (isTelegramMiniApp()) {
+      return { url: this.config.url, tgInitData: getTelegramInitData() };
+    }
+    return { url: this.config.url, token: this.config.token };
+  }
+
   /**
-   * Проверяет ссылку-приглашение #setup=<base64> при запуске (для подключения второго телефона).
+   * Проверяет параметры автоподключения при запуске:
+   * - ?api=<GAS_URL> (удобно для URL в Telegram @BotFather, не конфликтует с #tgWebAppData)
+   * - #setup=<base64({url, token})> (ссылка-приглашение для второго телефона в PWA)
    */
   applyInviteFromHash() {
-    const hash = window.location.hash || '';
-    const match = hash.match(/setup=([A-Za-z0-9\-_=+/]+)/);
-    if (!match) return false;
+    let applied = false;
 
+    // 1. Query-параметр ?api= для Telegram Mini App (или быстрого предзаполнения URL)
     try {
-      const jsonStr = atob(decodeURIComponent(match[1]));
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && parsed.url && parsed.token) {
-        this.saveConfig({ url: parsed.url.trim(), token: parsed.token.trim(), demoMode: false });
-        history.replaceState(null, '', window.location.pathname + window.location.search);
-        return true;
+      const searchParams = new URLSearchParams(window.location.search);
+      const apiUrl = searchParams.get('api');
+      if (apiUrl && /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/i.test(apiUrl.trim())) {
+        const cleanUrl = apiUrl.trim();
+        if (this.config.url !== cleanUrl || this.config.demoMode) {
+          this.saveConfig({ url: cleanUrl, token: this.config.token, demoMode: false });
+          applied = isTelegramMiniApp();
+        }
       }
     } catch {
-      // Некорректная ссылка — игнорируем
+      // ignore
     }
-    return false;
+
+    // 2. Hash #setup=<base64> для обычного PWA
+    const hash = window.location.hash || '';
+    const match = hash.match(/setup=([A-Za-z0-9\-_=+/]+)/);
+    if (match) {
+      try {
+        const jsonStr = atob(decodeURIComponent(match[1]));
+        const parsed = JSON.parse(jsonStr);
+        if (parsed && parsed.url && parsed.token) {
+          this.saveConfig({ url: parsed.url.trim(), token: parsed.token.trim(), demoMode: false });
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+          return true;
+        }
+      } catch {
+        // Некорректная ссылка — игнорируем
+      }
+    }
+
+    return applied;
   }
 
   buildInviteUrl() {
@@ -131,6 +161,12 @@ class FinanceStore {
     const encoded = btoa(JSON.stringify({ url: this.config.url, token: this.config.token }));
     const base = window.location.origin + window.location.pathname;
     return `${base}#setup=${encodeURIComponent(encoded)}`;
+  }
+
+  buildTelegramMiniAppUrl() {
+    if (!this.config.url) return '';
+    const base = window.location.origin + window.location.pathname;
+    return `${base}?api=${encodeURIComponent(this.config.url)}`;
   }
 
   saveConfig({ url, token, demoMode = false }) {
@@ -239,7 +275,10 @@ class FinanceStore {
     }, POLL_INTERVAL_MS);
   }
 
-  async testConnection(url, token) {
+  async testConnection(url, token = '') {
+    if (isTelegramMiniApp() && !token.trim()) {
+      return callGasApi({ url: url.trim(), tgInitData: getTelegramInitData(), action: 'ping' });
+    }
     return callGasApi({ url: url.trim(), token: token.trim(), action: 'ping' });
   }
 
@@ -278,8 +317,7 @@ class FinanceStore {
 
     try {
       const res = await callGasApi({
-        url: this.config.url,
-        token: this.config.token,
+        ...this.getAuthParams(),
         action: 'getMonth',
         data: {
           month: requestedMonth,
@@ -342,15 +380,13 @@ class FinanceStore {
         let res;
         if (batch.length === 1) {
           res = await callGasApi({
-            url: this.config.url,
-            token: this.config.token,
+            ...this.getAuthParams(),
             action: batch[0].action,
             data: batch[0].data,
           });
         } else {
           res = await callGasApi({
-            url: this.config.url,
-            token: this.config.token,
+            ...this.getAuthParams(),
             action: 'syncBatch',
             data: { ops: batch },
           });
@@ -421,8 +457,7 @@ class FinanceStore {
     this.emit();
     try {
       const res = await callGasApi({
-        url: this.config.url,
-        token: this.config.token,
+        ...this.getAuthParams(),
         action: 'initMonth',
         data: { month, carryDraftsFromMonth: carryFrom },
       });

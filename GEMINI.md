@@ -23,11 +23,12 @@
 - **Синхронизация двух устройств:**
   - Клиент генерирует UUID v4 (`id`) до отправки → `upsert*` идемпотентны.
   - Построчный поиск по `id` в колонке `A:A` через `createTextFinder(id).matchEntireCell(true)` под `LockService.getScriptLock().tryLock(12000)`.
-  - `PropertiesService`: `API_TOKEN` и счётчик `DATA_REV`. `getMonth({ month, knownRev })` при совпадении `knownRev` сразу возвращает `{ unchanged: true }` без чтения листов. Клиент передаёт `knownRev` только если `cachedMonth === month`.
+  - `PropertiesService`: `API_TOKEN` (PWA), `TG_BOT_TOKEN` + `TG_ALLOWED_USER_IDS` (Telegram Mini App), и счётчик `DATA_REV`. `getMonth({ month, knownRev })` при совпадении `knownRev` сразу возвращает `{ unchanged: true }` без чтения листов. Клиент передаёт `knownRev` только если `cachedMonth === month`.
+  - Авторизация двойная: в Telegram Mini App клиент шлёт `tgInitData` (HMAC-SHA256 проверяется в `Code.gs` вручную без `URLSearchParams`, `auth_date <= 24h`, whitelist `TG_ALLOWED_USER_IDS`); в обычном PWA — `API_TOKEN`.
   - Офлайн-очередь в `localStorage` (`fin_v2_queue`) доотправляется через `syncBatch` при `online` и `visibilitychange`.
-  - Ссылка-приглашение для второго телефона: `#setup=<base64({url, token})>`, парсится и очищается из URL через `history.replaceState`.
+  - Автоподключение: `?api=<GAS_URL>` для Telegram `@BotFather` (не конфликтует с `#tgWebAppData=`) и `#setup=<base64({url, token})>` для второго телефона в PWA (очищается через `history.replaceState`).
 
 ## 4. Ограничения среды и правила изменений
 - **Apps Script (`gas/Code.gs`):** нет браузерных API (`URLSearchParams`, `fetch`, `crypto.randomUUID()`, HTTP-заголовков в `doPost`). CORS обходится `POST` с `Content-Type: text/plain;charset=utf-8` и `redirect: 'follow'` на клиенте + проверкой, что ответ не HTML. При обновлении деплоя в GAS всегда делать новую версию в существующем Web App deployment.
-- **PWA (`web/`):** чистые ES-модули без сборщика. При добавлении/изменении статических файлов обязательно обновлять `APP_SHELL` и поднимать `CACHE_NAME` в `web/sw.js`.
+- **PWA (`web/`):** чистые ES-модули без сборщика + `web/js/telegram.js` (Telegram WebApp SDK). `sw.js` использует Network-First (`cache: 'no-cache'`, обходит 10-мин кэш GitHub Pages) с офлайн-фолбеком и пропускает `telegram.org` / `script.google.com`. При добавлении/изменении статических файлов обязательно обновлять `APP_SHELL`, поднимать `CACHE_NAME` в `web/sw.js`, `?v=` в `web/index.html` и `APP_VERSION` в `web/js/ui-settings.js`.
 - **Локальное окружение:** Windows PowerShell 5.1, `node` не установлен в PATH — для локальной проверки и статики использовать Python (`python -m http.server 8080 --directory c:\Tools\finance_app\web`; при локальных HTTP-пробах из Python отключать системный прокси через `urllib.request.ProxyHandler({})`).

@@ -3,6 +3,7 @@
  */
 
 import { escapeHtml } from './calc.js';
+import { haptic, setTelegramBackButton } from './telegram.js';
 
 const backdrop = () => document.getElementById('modal-backdrop');
 const sheet = () => document.getElementById('modal-sheet');
@@ -36,10 +37,12 @@ export function openModal({ title, bodyHtml, onMount }) {
 
   bd.addEventListener('click', onBackdropClick);
   document.addEventListener('keydown', onKeyDown);
+  setTelegramBackButton(() => closeModal());
 
   currentCleanup = () => {
     bd.removeEventListener('click', onBackdropClick);
     document.removeEventListener('keydown', onKeyDown);
+    setTelegramBackButton(null);
   };
 
   if (typeof onMount === 'function') {
@@ -59,6 +62,9 @@ export function closeModal() {
 }
 
 export function showToast(message, type = 'info', duration = 2600) {
+  if (type === 'success') haptic('success');
+  else if (type === 'error') haptic('error');
+
   const container = toastContainer();
   if (!container) return;
 

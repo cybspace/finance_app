@@ -44,7 +44,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.theme-light) {
     --bg: #0b1120;
     --surface: #131c2e;
     --surface-muted: #1b263b;
@@ -78,6 +78,45 @@
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
   }
+}
+
+:root.theme-dark {
+  --bg: #0b1120;
+  --surface: #131c2e;
+  --surface-muted: #1b263b;
+  --border: #25334d;
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #64748b;
+
+  --topbar-bg: #0b1120;
+  --topbar-text: #f8fafc;
+
+  --primary: #10b981;
+  --primary-hover: #059669;
+  --accent: #10b981;
+  --accent-bg: rgba(16, 185, 129, 0.18);
+  --accent-text: #6ee7b7;
+
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.18);
+  --warn-text: #fcd34d;
+
+  --danger: #f87171;
+  --danger-bg: rgba(239, 68, 68, 0.18);
+  --danger-text: #fca5a5;
+
+  --period1: #60a5fa;
+  --period1-bg: rgba(59, 130, 246, 0.2);
+  --period2: #a78bfa;
+  --period2-bg: rgba(139, 92, 246, 0.2);
+
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+:root.is-tma .app-shell {
+  min-height: var(--tg-viewport-stable-height, 100dvh);
 }
 
 *, *::before, *::after {
