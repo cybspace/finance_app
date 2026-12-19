@@ -2,7 +2,7 @@
  * Хранилище состояния, localStorage-кэш, Optimistic UI, офлайн-очередь и синхронизация вдвоём.
  */
 
-import { callGasApi } from './api.js';
+import { callGasApi, isAuthErrorCode, isRetryableErrorCode } from './api.js';
 import { generateUuid, getCurrentMonth, round2, shiftMonth } from './calc.js';
 import { getTelegramInitData, isTelegramMiniApp } from './telegram.js';
 
@@ -10,6 +10,7 @@ const STORAGE_KEYS = {
   CONFIG: 'fin_v2_config',
   CACHE: 'fin_v2_cache',
   QUEUE: 'fin_v2_queue',
+  FAILED_OPS: 'fin_v2_failed_ops',
   DEMO: 'fin_v2_demo_data',
 };
 
@@ -89,6 +90,7 @@ class FinanceStore {
     this.listeners = new Set();
     this.config = readJson(STORAGE_KEYS.CONFIG, { url: '', token: '', demoMode: false });
     this.queue = readJson(STORAGE_KEYS.QUEUE, []);
+    this.failedOps = readJson(STORAGE_KEYS.FAILED_OPS, []);
 
     const cached = readJson(STORAGE_KEYS.CACHE, null);
     this.state = {
@@ -110,6 +112,7 @@ class FinanceStore {
       syncError: null,
       lastSyncedAt: (cached && cached.lastSyncedAt) || null,
       pendingCount: this.queue.length,
+      failedOps: this.failedOps,
     };
 
     this._flushing = false;
@@ -124,7 +127,24 @@ class FinanceStore {
 
   emit() {
     this.state.pendingCount = this.queue.length;
+    this.state.failedOps = this.failedOps;
     for (const fn of this.listeners) fn(this.state);
+  }
+
+  /**
+   * Вызывается после асинхронной инициализации Telegram SDK,
+   * чтобы пересчитать статус конфигурации с учётом telegram.hasAuth().
+   */
+  refreshConfigStatus() {
+    if (this.config.demoMode) {
+      this.state.syncStatus = 'demo';
+    } else if (this.isConfigured()) {
+      if (this.state.syncStatus === 'unconfigured') {
+        this.state.syncStatus = this.queue.length > 0 ? 'queued' : 'idle';
+      }
+    } else {
+      this.state.syncStatus = 'unconfigured';
+    }
   }
 
   isConfigured() {
@@ -241,6 +261,21 @@ class FinanceStore {
     this.state.pendingCount = this.queue.length;
   }
 
+  persistFailedOps() {
+    // Храним последние 20 отклонённых операций, чтобы не раздувать localStorage
+    if (this.failedOps.length > 20) {
+      this.failedOps = this.failedOps.slice(-20);
+    }
+    writeJson(STORAGE_KEYS.FAILED_OPS, this.failedOps);
+    this.state.failedOps = this.failedOps;
+  }
+
+  clearFailedOps() {
+    this.failedOps = [];
+    this.persistFailedOps();
+    this.emit();
+  }
+
   // --------------------------------------------------------------------------
   // Навигация и UI-состояние
   // --------------------------------------------------------------------------
@@ -340,6 +375,9 @@ class FinanceStore {
     // Если есть очередь локальных изменений — сначала доотправляем её
     if (this.queue.length > 0) {
       await this.flushQueue();
+      if (this.state.syncStatus === 'auth_error' || this.state.syncStatus === 'offline') {
+        return;
+      }
     }
 
     this._syncing = true;
@@ -378,8 +416,12 @@ class FinanceStore {
       this.state.syncStatus = this.queue.length > 0 ? 'queued' : 'synced';
       this.persistCache();
     } catch (err) {
-      this.state.syncStatus = navigator.onLine ? 'error' : 'offline';
-      this.state.syncError = err.message || 'Ошибка синхронизации';
+      if (isAuthErrorCode(err && err.code)) {
+        this.state.syncStatus = 'auth_error';
+      } else {
+        this.state.syncStatus = navigator.onLine ? 'error' : 'offline';
+      }
+      this.state.syncError = (err && err.message) || 'Ошибка синхронизации';
     } finally {
       this._syncing = false;
       this.emit();
@@ -387,13 +429,23 @@ class FinanceStore {
   }
 
   // --------------------------------------------------------------------------
-  // Офлайн-очередь мутаций
+  // Офлайн-очередь мутаций (с защитой от poison pill)
   // --------------------------------------------------------------------------
 
   enqueueOp(action, data) {
     this.queue.push({ opId: generateUuid(), action, data, createdAt: Date.now() });
     this.persistQueue();
     this.flushQueue();
+  }
+
+  quarantineOp(op, errorText) {
+    this.failedOps.push({
+      opId: op.opId,
+      action: op.action,
+      error: String(errorText || 'VALIDATION_ERROR'),
+      failedAt: Date.now(),
+    });
+    this.persistFailedOps();
   }
 
   async flushQueue() {
@@ -409,40 +461,130 @@ class FinanceStore {
     this.state.syncStatus = 'syncing';
     this.emit();
 
+    let pausedByError = false;
+
     try {
       while (this.queue.length > 0) {
         const batch = this.queue.slice(0, 15);
-        let res;
+
         if (batch.length === 1) {
-          res = await callGasApi({
-            ...this.getAuthParams(),
-            action: batch[0].action,
-            data: batch[0].data,
-          });
-        } else {
+          const op = batch[0];
+          try {
+            const res = await callGasApi({
+              ...this.getAuthParams(),
+              action: op.action,
+              data: op.data,
+            });
+            this.queue = this.queue.filter((item) => item.opId !== op.opId);
+            this.persistQueue();
+            if (res && res.rev) this.state.rev = res.rev;
+            this.state.lastSyncedAt = new Date().toISOString();
+            this.persistCache();
+          } catch (err) {
+            if (!navigator.onLine || (err && err.retryable)) {
+              this.state.syncStatus = navigator.onLine ? 'queued' : 'offline';
+              this.state.syncError = (err && err.message) || 'Ожидает синхронизации';
+              pausedByError = true;
+              break;
+            }
+            if (isAuthErrorCode(err && err.code)) {
+              this.state.syncStatus = 'auth_error';
+              this.state.syncError = (err && err.message) || 'Требуется повторная авторизация';
+              pausedByError = true;
+              break;
+            }
+            // Постоянная ошибка данных (poison pill) — изолируем битую операцию, не блокируем очередь
+            this.queue = this.queue.filter((item) => item.opId !== op.opId);
+            this.persistQueue();
+            this.quarantineOp(op, (err && err.message) || (err && err.code));
+            continue;
+          }
+          continue;
+        }
+
+        // Пакетная отправка (2..15 операций)
+        let res;
+        try {
           res = await callGasApi({
             ...this.getAuthParams(),
             action: 'syncBatch',
             data: { ops: batch },
           });
+        } catch (err) {
+          if (!navigator.onLine || (err && err.retryable)) {
+            this.state.syncStatus = navigator.onLine ? 'queued' : 'offline';
+            this.state.syncError = (err && err.message) || 'Ожидает синхронизации';
+          } else if (isAuthErrorCode(err && err.code)) {
+            this.state.syncStatus = 'auth_error';
+            this.state.syncError = (err && err.message) || 'Требуется повторная авторизация';
+          } else {
+            this.state.syncStatus = 'error';
+            this.state.syncError = (err && err.message) || 'Ошибка пакетной синхронизации';
+          }
+          pausedByError = true;
+          break;
         }
 
-        // Убираем выполненные операции из начала очереди
-        const doneIds = new Set(batch.map((b) => b.opId));
-        this.queue = this.queue.filter((item) => !doneIds.has(item.opId));
-        this.persistQueue();
+        const opById = new Map(batch.map((b) => [b.opId, b]));
+        const rawResults = Array.isArray(res && res.results) ? res.results : [];
+        const removeIds = new Set();
+        let retryableOpErr = null;
+
+        if (rawResults.length > 0) {
+          for (const item of rawResults) {
+            const opId = item && item.opId;
+            if (!opId || !opById.has(opId)) continue;
+            // Обратная совместимость: старый GAS не присылал булево поле ok
+            const isOk = typeof item.ok === 'boolean' ? item.ok : true;
+            if (isOk) {
+              removeIds.add(opId);
+              continue;
+            }
+            const errCode = String(item.error || 'VALIDATION_ERROR');
+            if (isRetryableErrorCode(errCode)) {
+              retryableOpErr = errCode;
+            } else if (isAuthErrorCode(errCode)) {
+              this.state.syncStatus = 'auth_error';
+              this.state.syncError = errCode;
+              pausedByError = true;
+            } else {
+              // Постоянная ошибка валидации конкретной операции — изолируем её
+              removeIds.add(opId);
+              this.quarantineOp(opById.get(opId), errCode);
+            }
+          }
+        } else {
+          // Фолбек для совместимости, если сервер вернул пустой список результатов при ok=true
+          batch.forEach((b) => removeIds.add(b.opId));
+        }
+
+        if (removeIds.size > 0) {
+          this.queue = this.queue.filter((item) => !removeIds.has(item.opId));
+          this.persistQueue();
+        }
 
         if (res && res.rev) {
           this.state.rev = res.rev;
         }
         this.state.lastSyncedAt = new Date().toISOString();
         this.persistCache();
+
+        if (pausedByError) break;
+
+        if (retryableOpErr || removeIds.size === 0) {
+          this.state.syncStatus = 'queued';
+          this.state.syncError = retryableOpErr
+            ? 'Таблица занята, повторим отправку позже'
+            : 'Не удалось подтвердить часть операций';
+          pausedByError = true;
+          break;
+        }
       }
-      this.state.syncStatus = 'synced';
-      this.state.syncError = null;
-    } catch (err) {
-      this.state.syncStatus = navigator.onLine ? 'queued' : 'offline';
-      this.state.syncError = err.message || 'Ожидает синхронизации';
+
+      if (!pausedByError) {
+        this.state.syncStatus = 'synced';
+        this.state.syncError = null;
+      }
     } finally {
       this._flushing = false;
       this.emit();
@@ -510,7 +652,7 @@ class FinanceStore {
       this.emit();
       return { ok: true, carriedDrafts: res.carriedDrafts || 0 };
     } catch (err) {
-      this.state.syncStatus = 'error';
+      this.state.syncStatus = isAuthErrorCode(err && err.code) ? 'auth_error' : 'error';
       this.state.syncError = err.message;
       this.emit();
       throw err;

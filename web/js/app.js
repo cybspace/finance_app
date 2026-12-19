@@ -25,6 +25,9 @@ function renderSyncPill(state) {
   } else if (state.syncStatus === 'syncing') {
     dotClass = 'syncing';
     label = 'Обновл...';
+  } else if (state.syncStatus === 'auth_error') {
+    dotClass = 'error';
+    label = 'Нет доступа';
   } else if (state.pendingCount > 0) {
     dotClass = 'queued';
     label = `Очередь: ${state.pendingCount}`;
@@ -87,7 +90,15 @@ function renderTopbar(state) {
   });
 }
 
+let lastFailedOpsCount = store.state.failedOps.length;
+
 function render(state) {
+  if (state.failedOps && state.failedOps.length > lastFailedOpsCount) {
+    const newest = state.failedOps[state.failedOps.length - 1];
+    showToast(`Операция отклонена сервером: ${newest.error}`, 'error', 4500);
+  }
+  lastFailedOpsCount = state.failedOps ? state.failedOps.length : 0;
+
   tabButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === state.tab);
   });
@@ -130,9 +141,6 @@ fabEl.addEventListener('click', () => {
   }
 });
 
-// Инициализация Telegram Mini App (если открыто внутри Telegram)
-initTelegramApp();
-
 // Регистрация Service Worker (с принудительной проверкой обновлений)
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -143,26 +151,32 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-// Запуск приложения
-store.subscribe(render);
+// Запуск приложения (строго после асинхронной инициализации Telegram SDK)
+async function bootstrap() {
+  await initTelegramApp();
+  store.refreshConfigStatus();
+  store.subscribe(render);
 
-const invited = store.applyInviteFromHash();
-if (invited && !isTelegramMiniApp()) {
-  showToast('Настройки подключены по ссылке!', 'success');
-} else if (!store.isConfigured() && !store.isDemo()) {
-  const draft = readConfigDraft();
-  if (draft && (draft.url || draft.token)) {
-    store.state.tab = 'settings';
+  const invited = store.applyInviteFromHash();
+  if (invited && !isTelegramMiniApp()) {
+    showToast('Настройки подключены по ссылке!', 'success');
+  } else if (!store.isConfigured() && !store.isDemo()) {
+    const draft = readConfigDraft();
+    if (draft && (draft.url || draft.token)) {
+      store.state.tab = 'settings';
+    }
+  }
+
+  if (store.isDemo()) {
+    store.loadDemoMonth(store.state.month);
+  }
+
+  render(store.state);
+  store.startBackgroundSync();
+
+  if (store.isConfigured()) {
+    store.flushQueue().then(() => store.refresh({ force: false }));
   }
 }
 
-if (store.isDemo()) {
-  store.loadDemoMonth(store.state.month);
-}
-
-render(store.state);
-store.startBackgroundSync();
-
-if (store.isConfigured()) {
-  store.flushQueue().then(() => store.refresh({ force: false }));
-}
+bootstrap();

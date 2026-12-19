@@ -17,7 +17,7 @@ import {
 } from './calc.js';
 import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
-import { haptic } from './telegram.js';
+import { haptic, telegramConfirm } from './telegram.js';
 
 function statusIconSvg(status) {
   if (status === 'paid') {
@@ -234,11 +234,26 @@ export function renderMonthTab(container, state) {
         <span>Демо-режим (данные локально в браузере)</span>
         <button type="button" class="btn btn-secondary btn-sm" data-go-settings>Подключить</button>
       </div>`;
+  } else if (state.syncStatus === 'auth_error' && state.syncError) {
+    bannerHtml = `
+      <div class="banner danger">
+        <span>${escapeHtml(state.syncError)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-go-settings>Настройки</button>
+      </div>`;
   } else if (state.syncError) {
     bannerHtml = `
       <div class="banner warn">
         <span>${escapeHtml(state.syncError)}</span>
         <button type="button" class="btn btn-secondary btn-sm" data-retry-sync>Повтор</button>
+      </div>`;
+  }
+
+  if (state.failedOps && state.failedOps.length > 0) {
+    const latestErr = state.failedOps[state.failedOps.length - 1].error || 'Ошибка данных';
+    bannerHtml += `
+      <div class="banner danger">
+        <span>Отклонено операций: ${state.failedOps.length} (${escapeHtml(latestErr)}). Остальная очередь не заблокирована.</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-clear-failed>Скрыть</button>
       </div>`;
   }
 
@@ -289,6 +304,9 @@ function bindMonthEvents(container, state) {
   container.querySelector('[data-go-settings]')?.addEventListener('click', () => store.setTab('settings'));
   container.querySelector('[data-retry-sync]')?.addEventListener('click', () => {
     store.flushQueue().then(() => store.refresh({ force: true }));
+  });
+  container.querySelector('[data-clear-failed]')?.addEventListener('click', () => {
+    store.clearFailedOps();
   });
 
   container.querySelector('#btn-init-month')?.addEventListener('click', async (e) => {
@@ -460,8 +478,8 @@ export function openRegularModal(item) {
       const amtInput = sheet.querySelector('#reg-amount');
       if (!isNew && isSalary) setTimeout(() => amtInput?.focus(), 60);
 
-      sheet.querySelector('#reg-delete')?.addEventListener('click', () => {
-        if (confirm(`Удалить «${item.title}»?`)) {
+      sheet.querySelector('#reg-delete')?.addEventListener('click', async () => {
+        if (await telegramConfirm(`Удалить «${item.title}»?`)) {
           store.deleteRegular(item.id);
           close();
           showToast('Удалено');
@@ -572,8 +590,8 @@ export function openExtraModal(existing = null) {
 
       if (isNew) setTimeout(() => sheet.querySelector('#ex-title')?.focus(), 60);
 
-      sheet.querySelector('#ex-delete')?.addEventListener('click', () => {
-        if (confirm(`Удалить «${item.title}»?`)) {
+      sheet.querySelector('#ex-delete')?.addEventListener('click', async () => {
+        if (await telegramConfirm(`Удалить «${item.title}»?`)) {
           store.deleteExtra(item.id);
           close();
           showToast('Удалено');

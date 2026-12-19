@@ -120,6 +120,7 @@
 ## Локальный запуск на ПК
 
 ```powershell
+python tests/verify_project.py
 python -m http.server 8080 --directory c:\Tools\finance_app\web
 ```
 
@@ -131,25 +132,29 @@ python -m http.server 8080 --directory c:\Tools\finance_app\web
 
 ```text
 finance_app/
+├── .github/workflows/
+│   └── deploy-pages.yml     # Автопроверка verify_project.py + деплой web/ на GitHub Pages
 ├── gas/
 │   └── Code.gs              # Google Apps Script JSON API
+├── tests/
+│   └── verify_project.py    # Автопроверка целостности, безопасности и HTTP smoke-test
 ├── web/
-│   ├── index.html           # Каркас Mobile-First PWA
-│   ├── styles.css           # Светлая/тёмная тема, адаптивные стили
-│   ├── manifest.json        # PWA-манифест
-│   ├── sw.js                # Service Worker (кэш статики, Network-Only для GAS)
-│   ├── icon.svg / *.png     # Иконки для iOS и Android
+│   ├── index.html           # Каркас Mobile-First PWA (без синхронного Telegram SDK)
+│   ├── styles.css           # Светлая/тёмная тема, safe-area (iOS + Telegram), адаптивные стили
+│   ├── manifest.webmanifest # PWA-манифест
+│   ├── sw.js                # Service Worker (Network-First с таймаутом, Cache-First для иконок)
+│   ├── icon.svg / *.png     # Иконки для iOS (apple-touch-icon 180×180) и Android (192/512)
 │   └── js/
 │       ├── calc.js          # Расчёты периодов, долгов, форматирование и валидация
 │       ├── debts-calc.js    # Графики кредитов/рассрочек, грейс-период, приоритезация и досрочка
-│       ├── telegram.js      # Telegram Mini App SDK (initData, тема, BackButton, haptics)
-│       ├── api.js           # HTTP-клиент Apps Script (API Token / Telegram initData)
-│       ├── store.js         # Состояние, localStorage-кэш, офлайн-очередь, синхронизация
+│       ├── telegram.js      # Ленивый Telegram Mini App SDK (initData, safe-area, swipes, confirm, BackButton, haptics)
+│       ├── api.js           # Чистый HTTP-клиент Apps Script + ApiError с классификацией retryable
+│       ├── store.js         # Состояние, localStorage-кэш, офлайн-очередь с защитой от poison pill
 │       ├── modal.js         # Bottom-sheet модальные окна и toast-уведомления
 │       ├── ui-month.js      # Экран «Месяц» (5–20, 20–5, доп. траты и черновики)
 │       ├── ui-debts.js      # Экран «Долги» (+ быстрое погашение и архив)
 │       ├── ui-settings.js   # Экран «Шаблон» (шаблон регулярок, подключение, ссылка-приглашение)
-│       └── app.js           # Точка входа, роутинг вкладок, topbar, FAB
+│       └── app.js           # Точка входа (async bootstrap), роутинг вкладок, topbar, FAB
 ├── README.md                # Документация сервиса и деплоя
 └── GEMINI.md                # Краткий инженерный контекст проекта
 ```

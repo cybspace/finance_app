@@ -1,12 +1,15 @@
-const CACHE_NAME = 'finance-pwa-v2.2.0';
-const APP_SHELL = [
+const CACHE_NAME = 'finance-pwa-v2.3.0';
+const NETWORK_TIMEOUT_MS = 2500;
+
+const PRECACHE_ASSETS = [
   './',
   './index.html',
   './styles.css',
-  './manifest.json',
+  './manifest.webmanifest',
   './icon.svg',
   './icon-192.png',
   './icon-512.png',
+  './apple-touch-icon.png',
   './js/calc.js',
   './js/debts-calc.js',
   './js/telegram.js',
@@ -19,11 +22,21 @@ const APP_SHELL = [
   './js/app.js',
 ];
 
+function isCacheFirstAsset(pathname) {
+  return /\.(?:png|svg|ico|wasm|webp|woff2?)$/i.test(pathname);
+}
+
+function fetchWithTimeout(request, init = {}, timeoutMs = NETWORK_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
       Promise.all(
-        APP_SHELL.map((url) =>
+        PRECACHE_ASSETS.map((url) =>
           fetch(url, { cache: 'no-cache' })
             .then((res) => (res.ok ? cache.put(url, res) : null))
             .catch(() => null)
@@ -44,28 +57,59 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+  const req = event.request;
+  if (req.method !== 'GET') return;
 
-  // Google Apps Script API и Telegram SDK — всегда только сеть (Network-Only)
-  if (
-    event.request.method !== 'GET' ||
-    url.hostname.endsWith('script.google.com') ||
-    url.hostname.endsWith('script.googleusercontent.com') ||
-    url.hostname.endsWith('telegram.org')
-  ) {
+  const url = new URL(req.url);
+
+  // Все сторонние домены (script.google.com, script.googleusercontent.com, telegram.org и др.) — Network-Only
+  if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Ассеты PWA — Network-First (актуальный код без 10-мин кэша GitHub Pages) с фолбеком на кэш в офлайне
+  // Навигация: всегда отдаём ./index.html, игнорируя query-параметры (?api=...), без дублей в кэше
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetchWithTimeout('./index.html', { cache: 'no-cache' })
+        .then((networkRes) => {
+          if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+          }
+          return networkRes;
+        })
+        .catch(() => caches.match('./index.html').then((cached) => cached || caches.match('./')))
+    );
+    return;
+  }
+
+  // Иконки и тяжёлые статические ассеты — Cache-First
+  if (isCacheFirstAsset(url.pathname)) {
+    event.respondWith(
+      caches.match(req, { ignoreSearch: true }).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((networkRes) => {
+          if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return networkRes;
+        });
+      })
+    );
+    return;
+  }
+
+  // Код приложения (.html, .css, .js, .webmanifest) — Network-First с коротким таймаутом и фолбеком на кэш
   event.respondWith(
-    fetch(event.request, { cache: 'no-cache' })
+    fetchWithTimeout(req, { cache: 'no-cache' })
       .then((networkRes) => {
         if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
           const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
       })
-      .catch(() => caches.match(event.request, { ignoreSearch: true }))
+      .catch(() => caches.match(req, { ignoreSearch: true }))
   );
 });

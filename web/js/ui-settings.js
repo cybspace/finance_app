@@ -11,7 +11,7 @@ import {
 } from './calc.js';
 import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
-import { getTelegramUser, isTelegramMiniApp } from './telegram.js';
+import { getTelegramUser, isTelegramMiniApp, telegramConfirm } from './telegram.js';
 
 function renderTemplateGroup(templates, period, title) {
   const list = templates.filter((t) => t.period === period);
@@ -47,7 +47,7 @@ function renderTemplateGroup(templates, period, title) {
 }
 
 const DRAFT_KEY = 'fin_v2_cfg_draft';
-export const APP_VERSION = 'v2.2.0';
+export const APP_VERSION = 'v2.3.0';
 
 export function readConfigDraft() {
   try {
@@ -236,8 +236,8 @@ export function renderSettingsTab(container, state) {
     }
   });
 
-  container.querySelector('#btn-reset-demo')?.addEventListener('click', () => {
-    if (confirm('Сбросить все изменения в демо-режиме?')) {
+  container.querySelector('#btn-reset-demo')?.addEventListener('click', async () => {
+    if (await telegramConfirm('Сбросить все изменения в демо-режиме?')) {
       store.resetDemo();
       showToast('Демо-данные сброшены');
     }
@@ -300,8 +300,8 @@ export function openTemplateModal(existing = null) {
 
       if (isNew) setTimeout(() => sheet.querySelector('#tpl-title')?.focus(), 60);
 
-      sheet.querySelector('#tpl-delete')?.addEventListener('click', () => {
-        if (confirm(`Удалить «${item.title}» из шаблона?`)) {
+      sheet.querySelector('#tpl-delete')?.addEventListener('click', async () => {
+        if (await telegramConfirm(`Удалить «${item.title}» из шаблона?`)) {
           store.deleteTemplate(item.id);
           close();
           showToast('Удалено из шаблона');

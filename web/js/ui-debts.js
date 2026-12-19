@@ -33,6 +33,7 @@ import {
 } from './debts-calc.js';
 import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
+import { telegramConfirm } from './telegram.js';
 
 export function renderDebtsTab(container, state) {
   const sortMode = state.debtsSort || 'smart';
@@ -1089,8 +1090,8 @@ export function openDebtModal(existing = null) {
         showToast('Долг перенесён в архив', 'success');
       });
 
-      sheet.querySelector('#debt-delete')?.addEventListener('click', () => {
-        if (confirm(`Удалить долг «${item.name}» навсегда?`)) {
+      sheet.querySelector('#debt-delete')?.addEventListener('click', async () => {
+        if (await telegramConfirm(`Удалить долг «${item.name}» навсегда?`)) {
           store.deleteDebt(item.id);
           close();
           showToast('Удалено');

@@ -120,7 +120,9 @@ function doPost(e) {
 
     const auth = authenticateRequest(payload);
     if (!auth.ok) {
-      return jsonResponse({ ok: false, data: null, error: auth.error });
+      const errResp = { ok: false, data: null, error: auth.error };
+      if (auth.details) errResp.details = auth.details;
+      return jsonResponse(errResp);
     }
 
     const action = String(payload.action || '');
@@ -160,26 +162,26 @@ function doPost(e) {
   }
 }
 
-function dispatchWriteAction(action, data) {
+function dispatchWriteAction(action, data, opts) {
   switch (action) {
     case 'initMonth':
-      return handleInitMonth(data);
+      return handleInitMonth(data, opts);
     case 'upsertRegular':
-      return handleUpsertRegular(data);
+      return handleUpsertRegular(data, opts);
     case 'deleteRegular':
-      return handleDeleteById(SHEETS.REGULAR, data.id);
+      return handleDeleteById(SHEETS.REGULAR, data.id, opts);
     case 'upsertExtra':
-      return handleUpsertExtra(data);
+      return handleUpsertExtra(data, opts);
     case 'deleteExtra':
-      return handleDeleteById(SHEETS.EXTRA, data.id);
+      return handleDeleteById(SHEETS.EXTRA, data.id, opts);
     case 'upsertDebt':
-      return handleUpsertDebt(data);
+      return handleUpsertDebt(data, opts);
     case 'deleteDebt':
-      return handleDeleteById(SHEETS.DEBTS, data.id);
+      return handleDeleteById(SHEETS.DEBTS, data.id, opts);
     case 'upsertTemplate':
-      return handleUpsertTemplate(data);
+      return handleUpsertTemplate(data, opts);
     case 'deleteTemplate':
-      return handleDeleteById(SHEETS.TEMPLATES, data.id);
+      return handleDeleteById(SHEETS.TEMPLATES, data.id, opts);
     case 'syncBatch':
       return handleSyncBatch(data);
     default:
@@ -242,9 +244,10 @@ function handleGetMonth(data) {
 // Обработчики записи
 // ============================================================================
 
-function handleInitMonth(data) {
+function handleInitMonth(data, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const month = normalizeMonth(data.month);
-  if (!month) throw new Error('INVALID_MONTH');
+  if (!month) throw new Error('VALIDATION_ERROR: INVALID_MONTH');
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const regSheet = getSheetOrThrow(ss, SHEETS.REGULAR);
@@ -311,6 +314,10 @@ function handleInitMonth(data) {
     dash.getRange('B1').setNumberFormat('@').setValue(month);
   }
 
+  if (deferCommit) {
+    return { month: month, carriedDrafts: carriedCount };
+  }
+
   SpreadsheetApp.flush();
   const rev = bumpRev();
   const monthData = handleGetMonth({ month: month });
@@ -319,7 +326,8 @@ function handleInitMonth(data) {
   return monthData;
 }
 
-function handleUpsertRegular(data) {
+function handleUpsertRegular(data, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, SHEETS.REGULAR);
 
@@ -336,13 +344,13 @@ function handleUpsertRegular(data) {
   }
 
   const month = normalizeMonth(data.month !== undefined ? data.month : (existing && existing.month));
-  if (!month) throw new Error('INVALID_MONTH');
+  if (!month) throw new Error('VALIDATION_ERROR: INVALID_MONTH');
 
   const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_PERIODS, '5-20');
   const kind = normalizeEnum(data.kind !== undefined ? data.kind : (existing && existing.kind), ['salary', 'expense'], 'expense');
   const day = toInt(data.day !== undefined ? data.day : (existing ? existing.day : (period === '5-20' ? 5 : 20)), 1);
   const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
-  if (!title) throw new Error('EMPTY_TITLE');
+  if (!title) throw new Error('VALIDATION_ERROR: EMPTY_TITLE');
 
   const amount = toNonNegativeNumber(data.amount !== undefined ? data.amount : (existing ? existing.amount : 0), 0);
   const status = normalizeEnum(data.status !== undefined ? data.status : (existing && existing.status), VALID_STATUSES, 'pending');
@@ -353,15 +361,17 @@ function handleUpsertRegular(data) {
   formatRegularRowRanges(sheet, targetRow, 1);
   sheet.getRange(targetRow, 1, 1, 10).setValues([rowValues]);
 
+  const item = { id: id, month: month, period: period, kind: kind, day: day, title: title, amount: amount, status: status, sort_order: sortOrder, updated_at: ts };
+  if (deferCommit) {
+    return { item: item };
+  }
   SpreadsheetApp.flush();
   const rev = bumpRev();
-  return {
-    rev: rev,
-    item: { id: id, month: month, period: period, kind: kind, day: day, title: title, amount: amount, status: status, sort_order: sortOrder, updated_at: ts },
-  };
+  return { rev: rev, item: item };
 }
 
-function handleUpsertExtra(data) {
+function handleUpsertExtra(data, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, SHEETS.EXTRA);
 
@@ -378,12 +388,12 @@ function handleUpsertExtra(data) {
   }
 
   const month = normalizeMonth(data.month !== undefined ? data.month : (existing && existing.month));
-  if (!month) throw new Error('INVALID_MONTH');
+  if (!month) throw new Error('VALIDATION_ERROR: INVALID_MONTH');
 
   const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_EXTRA_PERIODS, 'draft');
   const kind = normalizeEnum(data.kind !== undefined ? data.kind : (existing && existing.kind), ['expense', 'income'], 'expense');
   const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
-  if (!title) throw new Error('EMPTY_TITLE');
+  if (!title) throw new Error('VALIDATION_ERROR: EMPTY_TITLE');
 
   let amountCell = '';
   let amountOut = null;
@@ -402,18 +412,20 @@ function handleUpsertExtra(data) {
   formatExtraRowRanges(sheet, targetRow, 1);
   sheet.getRange(targetRow, 1, 1, 10).setValues([rowValues]);
 
+  const item = {
+    id: id, month: month, period: period, kind: kind, title: title,
+    amount: amountOut, status: status, note: note, created_at: createdAt, updated_at: ts,
+  };
+  if (deferCommit) {
+    return { item: item };
+  }
   SpreadsheetApp.flush();
   const rev = bumpRev();
-  return {
-    rev: rev,
-    item: {
-      id: id, month: month, period: period, kind: kind, title: title,
-      amount: amountOut, status: status, note: note, created_at: createdAt, updated_at: ts,
-    },
-  };
+  return { rev: rev, item: item };
 }
 
-function handleUpsertDebt(data) {
+function handleUpsertDebt(data, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, SHEETS.DEBTS);
   ensureDebtSchema(sheet);
@@ -431,7 +443,7 @@ function handleUpsertDebt(data) {
   }
 
   const name = String(data.name !== undefined ? data.name : (existing ? existing.name : '')).trim();
-  if (!name) throw new Error('EMPTY_NAME');
+  if (!name) throw new Error('VALIDATION_ERROR: EMPTY_NAME');
 
   const amount = toNonNegativeNumber(data.amount !== undefined ? data.amount : (existing ? existing.amount : 0), 0);
 
@@ -506,33 +518,35 @@ function handleUpsertDebt(data) {
   formatDebtRowRanges(sheet, targetRow, 1);
   sheet.getRange(targetRow, 1, 1, DEBT_COLS).setValues([rowValues]);
 
+  const item = {
+    id: id,
+    name: name,
+    amount: amount,
+    is_mortgage: isMortgage,
+    sort_order: sortOrder,
+    is_active: isActive,
+    note: note,
+    updated_at: ts,
+    debt_type: debtType,
+    interest_rate: interestRate,
+    monthly_payment: monthlyPayment,
+    payment_day: paymentDay,
+    end_date: endDate,
+    grace_end_date: graceEndDate,
+    credit_limit: creditLimit,
+    min_payment_pct: minPaymentPct,
+    last_paid_date: lastPaidDate,
+  };
+  if (deferCommit) {
+    return { item: item };
+  }
   SpreadsheetApp.flush();
   const rev = bumpRev();
-  return {
-    rev: rev,
-    item: {
-      id: id,
-      name: name,
-      amount: amount,
-      is_mortgage: isMortgage,
-      sort_order: sortOrder,
-      is_active: isActive,
-      note: note,
-      updated_at: ts,
-      debt_type: debtType,
-      interest_rate: interestRate,
-      monthly_payment: monthlyPayment,
-      payment_day: paymentDay,
-      end_date: endDate,
-      grace_end_date: graceEndDate,
-      credit_limit: creditLimit,
-      min_payment_pct: minPaymentPct,
-      last_paid_date: lastPaidDate,
-    },
-  };
+  return { rev: rev, item: item };
 }
 
-function handleUpsertTemplate(data) {
+function handleUpsertTemplate(data, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, SHEETS.TEMPLATES);
 
@@ -550,7 +564,7 @@ function handleUpsertTemplate(data) {
   const period = normalizeEnum(data.period !== undefined ? data.period : (existing && existing.period), VALID_PERIODS, '5-20');
   const day = toInt(data.day !== undefined ? data.day : (existing ? existing.day : (period === '5-20' ? 5 : 20)), 1);
   const title = String(data.title !== undefined ? data.title : (existing ? existing.title : '')).trim();
-  if (!title) throw new Error('EMPTY_TITLE');
+  if (!title) throw new Error('VALIDATION_ERROR: EMPTY_TITLE');
 
   const defaultAmount = toNonNegativeNumber(data.default_amount !== undefined ? data.default_amount : (existing ? existing.default_amount : 0), 0);
   const sortOrder = toInt(data.sort_order !== undefined ? data.sort_order : (existing ? existing.sort_order : sheet.getLastRow()), 1);
@@ -561,41 +575,68 @@ function handleUpsertTemplate(data) {
   formatTemplateRowRanges(sheet, targetRow, 1);
   sheet.getRange(targetRow, 1, 1, 7).setValues([rowValues]);
 
+  const item = { id: id, period: period, day: day, title: title, default_amount: defaultAmount, sort_order: sortOrder, is_active: isActive };
+  if (deferCommit) {
+    return { item: item };
+  }
   SpreadsheetApp.flush();
   const rev = bumpRev();
-  return {
-    rev: rev,
-    item: { id: id, period: period, day: day, title: title, default_amount: defaultAmount, sort_order: sortOrder, is_active: isActive },
-  };
+  return { rev: rev, item: item };
 }
 
-function handleDeleteById(sheetName, id) {
+function handleDeleteById(sheetName, id, opts) {
+  const deferCommit = Boolean(opts && opts.deferCommit);
   const cleanId = sanitizeId(id);
-  if (!cleanId) throw new Error('MISSING_ID');
+  if (!cleanId) throw new Error('VALIDATION_ERROR: MISSING_ID');
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, sheetName);
   const rowIndex = findRowById(sheet, cleanId);
   if (rowIndex > 0) {
     sheet.deleteRow(rowIndex);
-    SpreadsheetApp.flush();
+    if (!deferCommit) {
+      SpreadsheetApp.flush();
+    }
+  }
+  if (deferCommit) {
+    return { deleted: rowIndex > 0, id: cleanId };
   }
   const rev = bumpRev();
   return { rev: rev, deleted: rowIndex > 0, id: cleanId };
 }
 
 function handleSyncBatch(data) {
-  const ops = Array.isArray(data.ops) ? data.ops : [];
+  const ops = Array.isArray(data.ops) ? data.ops.slice(0, 15) : [];
   const results = [];
+  let succeeded = 0;
+
   for (var i = 0; i < ops.length; i++) {
     const op = ops[i];
-    if (!op || !op.action || op.action === 'syncBatch') continue;
-    results.push({
-      opId: op.opId || null,
-      result: dispatchWriteAction(op.action, op.data || {}),
-    });
+    const opId = op && op.opId ? String(op.opId) : null;
+    if (!op || !op.action || op.action === 'syncBatch') {
+      results.push({ opId: opId, ok: false, data: null, error: 'UNKNOWN_ACTION' });
+      continue;
+    }
+    try {
+      const opResult = dispatchWriteAction(String(op.action), op.data || {}, { deferCommit: true });
+      succeeded++;
+      results.push({ opId: opId, ok: true, data: opResult, error: null });
+    } catch (opErr) {
+      results.push({
+        opId: opId,
+        ok: false,
+        data: null,
+        error: opErr && opErr.message ? String(opErr.message) : String(opErr),
+      });
+    }
   }
-  return { rev: getRev(), count: results.length, results: results };
+
+  let rev = getRev();
+  if (succeeded > 0) {
+    SpreadsheetApp.flush();
+    rev = bumpRev();
+  }
+  return { rev: rev, count: results.length, succeeded: succeeded, results: results };
 }
 
 // ============================================================================
@@ -1042,7 +1083,7 @@ function validateTelegramInitData(initData) {
 
   if (allowedIds.indexOf(userId) === -1) {
     // Подпись уже проверена (это точно ваш бот), поэтому безопасно вернуть userId для удобной настройки
-    return { ok: false, error: 'TG_USER_NOT_ALLOWED:' + userId };
+    return { ok: false, error: 'TG_USER_NOT_ALLOWED', details: { userId: userId } };
   }
 
   return {
