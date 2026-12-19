@@ -9,7 +9,7 @@
 - **Локаль / TZ:** `ru_RU` / `Europe/Moscow`. Из-за `ru_RU` формулы на `Dashboard` через Sheets API используют `;` как разделитель аргументов.
 - **Листы и Sheet ID:**
   - `Dashboard` (`0`) — `B1` = `YYYY-MM` (`@`), формульная сводка `SUMIFS`/`COUNTIFS`.
-  - `Debts` (`101`): `id, name, amount, is_mortgage, sort_order, is_active, note, updated_at`
+  - `Debts` (`101`): `id, name, amount, is_mortgage, sort_order, is_active, note, updated_at, debt_type, interest_rate, monthly_payment, payment_day, end_date, grace_end_date, credit_limit, min_payment_pct, last_paid_date`
   - `Templates` (`102`): `id, period, day, title, default_amount, sort_order, is_active`
   - `Regular` (`103`): `id, month, period, kind, day, title, amount, status, sort_order, updated_at`
   - `Extra` (`104`): `id, month, period, kind, title, amount, status, note, created_at, updated_at`
@@ -20,6 +20,7 @@
 - **Справочники enum:**
   - `period`: `'5-20' | '20-5'` (в `Extra` также `'draft'`).
   - `status`: `'pending' | 'reserved' | 'paid'`.
+  - `debt_type`: `'loan' | 'mortgage' | 'installment' | 'credit_card' | 'other'` (`is_mortgage` синхронизируется автоматически как `debt_type === 'mortgage'`).
 - **Синхронизация двух устройств:**
   - Клиент генерирует UUID v4 (`id`) до отправки → `upsert*` идемпотентны.
   - Построчный поиск по `id` в колонке `A:A` через `createTextFinder(id).matchEntireCell(true)` под `LockService.getScriptLock().tryLock(12000)`.

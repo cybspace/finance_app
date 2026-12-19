@@ -47,7 +47,7 @@ function renderTemplateGroup(templates, period, title) {
 }
 
 const DRAFT_KEY = 'fin_v2_cfg_draft';
-export const APP_VERSION = 'v2.1.0';
+export const APP_VERSION = 'v2.2.0';
 
 export function readConfigDraft() {
   try {

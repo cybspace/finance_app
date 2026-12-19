@@ -23,6 +23,13 @@ const SHEETS = {
 const VALID_PERIODS = ['5-20', '20-5'];
 const VALID_EXTRA_PERIODS = ['5-20', '20-5', 'draft'];
 const VALID_STATUSES = ['pending', 'reserved', 'paid'];
+const VALID_DEBT_TYPES = ['loan', 'mortgage', 'installment', 'credit_card', 'other'];
+const DEBT_COLS = 17;
+const DEBT_HEADERS = [
+  'id', 'name', 'amount', 'is_mortgage', 'sort_order', 'is_active', 'note', 'updated_at',
+  'debt_type', 'interest_rate', 'monthly_payment', 'payment_day',
+  'end_date', 'grace_end_date', 'credit_limit', 'min_payment_pct', 'last_paid_date',
+];
 const TG_AUTH_MAX_AGE_SEC = 86400; // 24 часа
 
 // ============================================================================
@@ -72,6 +79,18 @@ function checkTelegramConfig() {
   const allowed = props.getProperty('TG_ALLOWED_USER_IDS') || '(не задан)';
   Logger.log('TG_BOT_TOKEN задан: ' + hasToken);
   Logger.log('TG_ALLOWED_USER_IDS: ' + allowed);
+}
+
+/**
+ * Служебная функция миграции листа Debts (добавляет заголовки новых колонок I..Q).
+ * Также вызывается автоматически при первом сохранении любого долга.
+ */
+function migrateDebtsSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getSheetOrThrow(ss, SHEETS.DEBTS);
+  ensureDebtSchema(sheet);
+  SpreadsheetApp.flush();
+  Logger.log('Лист Debts обновлён до ' + DEBT_COLS + ' колонок.');
 }
 
 // ============================================================================
@@ -397,6 +416,7 @@ function handleUpsertExtra(data) {
 function handleUpsertDebt(data) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = getSheetOrThrow(ss, SHEETS.DEBTS);
+  ensureDebtSchema(sheet);
 
   const id = sanitizeId(data.id) || Utilities.getUuid();
   const rowIndex = findRowById(sheet, id);
@@ -405,8 +425,8 @@ function handleUpsertDebt(data) {
   let existing = null;
   if (rowIndex > 0) {
     existing = rowToDebt(
-      sheet.getRange(rowIndex, 1, 1, 8).getValues()[0],
-      sheet.getRange(rowIndex, 1, 1, 8).getDisplayValues()[0]
+      sheet.getRange(rowIndex, 1, 1, DEBT_COLS).getValues()[0],
+      sheet.getRange(rowIndex, 1, 1, DEBT_COLS).getDisplayValues()[0]
     );
   }
 
@@ -414,21 +434,101 @@ function handleUpsertDebt(data) {
   if (!name) throw new Error('EMPTY_NAME');
 
   const amount = toNonNegativeNumber(data.amount !== undefined ? data.amount : (existing ? existing.amount : 0), 0);
-  const isMortgage = toBool(data.is_mortgage !== undefined ? data.is_mortgage : (existing ? existing.is_mortgage : false));
+
+  let debtType;
+  if (data.debt_type !== undefined) {
+    debtType = normalizeEnum(data.debt_type, VALID_DEBT_TYPES, 'other');
+  } else if (data.is_mortgage !== undefined) {
+    const flag = toBool(data.is_mortgage);
+    if (flag) {
+      debtType = 'mortgage';
+    } else if (existing && existing.debt_type && existing.debt_type !== 'mortgage') {
+      debtType = existing.debt_type;
+    } else {
+      debtType = 'other';
+    }
+  } else if (existing) {
+    debtType = existing.debt_type || (existing.is_mortgage ? 'mortgage' : 'other');
+  } else {
+    debtType = 'other';
+  }
+  const isMortgage = debtType === 'mortgage';
+
   const sortOrder = toInt(data.sort_order !== undefined ? data.sort_order : (existing ? existing.sort_order : sheet.getLastRow()), 1);
   const isActive = toBool(data.is_active !== undefined ? data.is_active : (existing ? existing.is_active : true));
   const note = String(data.note !== undefined ? data.note : (existing ? existing.note : '')).trim();
 
-  const rowValues = [id, name, amount, isMortgage, sortOrder, isActive, note, ts];
+  const interestRate = toOptionalNonNegativeNumber(
+    data.interest_rate !== undefined ? data.interest_rate : (existing ? existing.interest_rate : null)
+  );
+  const monthlyPayment = toOptionalNonNegativeNumber(
+    data.monthly_payment !== undefined ? data.monthly_payment : (existing ? existing.monthly_payment : null)
+  );
+  const paymentDay = toOptionalDay(
+    data.payment_day !== undefined ? data.payment_day : (existing ? existing.payment_day : null)
+  );
+  const endDate = normalizeIsoDate(
+    data.end_date !== undefined ? data.end_date : (existing ? existing.end_date : '')
+  );
+  const graceEndDate = normalizeIsoDate(
+    data.grace_end_date !== undefined ? data.grace_end_date : (existing ? existing.grace_end_date : '')
+  );
+  const creditLimit = toOptionalNonNegativeNumber(
+    data.credit_limit !== undefined ? data.credit_limit : (existing ? existing.credit_limit : null)
+  );
+  const minPaymentPct = toOptionalNonNegativeNumber(
+    data.min_payment_pct !== undefined ? data.min_payment_pct : (existing ? existing.min_payment_pct : null)
+  );
+  const lastPaidDate = normalizeIsoDate(
+    data.last_paid_date !== undefined ? data.last_paid_date : (existing ? existing.last_paid_date : '')
+  );
+
+  const rowValues = [
+    id,
+    name,
+    amount,
+    isMortgage,
+    sortOrder,
+    isActive,
+    note,
+    ts,
+    debtType,
+    interestRate === null ? '' : interestRate,
+    monthlyPayment === null ? '' : monthlyPayment,
+    paymentDay === null ? '' : paymentDay,
+    endDate,
+    graceEndDate,
+    creditLimit === null ? '' : creditLimit,
+    minPaymentPct === null ? '' : minPaymentPct,
+    lastPaidDate,
+  ];
   const targetRow = rowIndex > 0 ? rowIndex : sheet.getLastRow() + 1;
   formatDebtRowRanges(sheet, targetRow, 1);
-  sheet.getRange(targetRow, 1, 1, 8).setValues([rowValues]);
+  sheet.getRange(targetRow, 1, 1, DEBT_COLS).setValues([rowValues]);
 
   SpreadsheetApp.flush();
   const rev = bumpRev();
   return {
     rev: rev,
-    item: { id: id, name: name, amount: amount, is_mortgage: isMortgage, sort_order: sortOrder, is_active: isActive, note: note, updated_at: ts },
+    item: {
+      id: id,
+      name: name,
+      amount: amount,
+      is_mortgage: isMortgage,
+      sort_order: sortOrder,
+      is_active: isActive,
+      note: note,
+      updated_at: ts,
+      debt_type: debtType,
+      interest_rate: interestRate,
+      monthly_payment: monthlyPayment,
+      payment_day: paymentDay,
+      end_date: endDate,
+      grace_end_date: graceEndDate,
+      credit_limit: creditLimit,
+      min_payment_pct: minPaymentPct,
+      last_paid_date: lastPaidDate,
+    },
   };
 }
 
@@ -506,8 +606,9 @@ function readDebts(ss) {
   const sheet = ss.getSheetByName(SHEETS.DEBTS);
   if (!sheet || sheet.getLastRow() < 2) return [];
   const n = sheet.getLastRow() - 1;
-  const raw = sheet.getRange(2, 1, n, 8).getValues();
-  const disp = sheet.getRange(2, 1, n, 8).getDisplayValues();
+  const cols = Math.min(Math.max(sheet.getLastColumn(), 8), DEBT_COLS);
+  const raw = sheet.getRange(2, 1, n, cols).getValues();
+  const disp = sheet.getRange(2, 1, n, cols).getDisplayValues();
   const out = [];
   for (var i = 0; i < n; i++) {
     if (!String(disp[i][0]).trim()) continue;
@@ -559,15 +660,38 @@ function readExtra(ss) {
 }
 
 function rowToDebt(raw, disp) {
+  const isMortgageRaw = toBool(raw[3]);
+  const rawType = disp.length > 8 ? String(disp[8] || '').trim() : '';
+  const interestRate = raw.length > 9 ? toOptionalNonNegativeNumber(raw[9]) : null;
+  let debtType;
+  if (VALID_DEBT_TYPES.indexOf(rawType) >= 0) {
+    debtType = rawType;
+  } else if (isMortgageRaw) {
+    debtType = 'mortgage';
+  } else if (interestRate !== null && interestRate > 0) {
+    debtType = 'loan';
+  } else {
+    debtType = 'other';
+  }
+
   return {
     id: String(disp[0]).trim(),
     name: String(disp[1]).trim(),
     amount: toNonNegativeNumber(raw[2], 0),
-    is_mortgage: toBool(raw[3]),
+    is_mortgage: debtType === 'mortgage',
     sort_order: toInt(raw[4], 1),
     is_active: toBool(raw[5]),
-    note: String(disp[6]).trim(),
-    updated_at: String(disp[7]).trim(),
+    note: String(disp[6] || '').trim(),
+    updated_at: String(disp[7] || '').trim(),
+    debt_type: debtType,
+    interest_rate: interestRate,
+    monthly_payment: raw.length > 10 ? toOptionalNonNegativeNumber(raw[10]) : null,
+    payment_day: raw.length > 11 ? toOptionalDay(raw[11]) : null,
+    end_date: raw.length > 12 ? normalizeIsoDate(raw[12], disp[12]) : '',
+    grace_end_date: raw.length > 13 ? normalizeIsoDate(raw[13], disp[13]) : '',
+    credit_limit: raw.length > 14 ? toOptionalNonNegativeNumber(raw[14]) : null,
+    min_payment_pct: raw.length > 15 ? toOptionalNonNegativeNumber(raw[15]) : null,
+    last_paid_date: raw.length > 16 ? normalizeIsoDate(raw[16], disp[16]) : '',
   };
 }
 
@@ -634,11 +758,41 @@ function formatExtraRowRanges(sheet, startRow, numRows) {
   sheet.getRange(startRow, 7, numRows, 4).setNumberFormat('@');
 }
 
+function ensureDebtSchema(sheet) {
+  const maxCols = sheet.getMaxColumns();
+  if (maxCols < DEBT_COLS) {
+    sheet.insertColumnsAfter(maxCols, DEBT_COLS - maxCols);
+  }
+  const headerRange = sheet.getRange(1, 1, 1, DEBT_COLS);
+  const currentHeaders = headerRange.getDisplayValues()[0];
+  let needsUpdate = false;
+  const nextHeaders = [];
+  for (var i = 0; i < DEBT_COLS; i++) {
+    const existing = String(currentHeaders[i] || '').trim();
+    if (!existing) {
+      nextHeaders.push(DEBT_HEADERS[i]);
+      needsUpdate = true;
+    } else {
+      nextHeaders.push(existing);
+    }
+  }
+  if (needsUpdate) {
+    headerRange.setNumberFormat('@').setValues([nextHeaders]);
+  }
+}
+
 function formatDebtRowRanges(sheet, startRow, numRows) {
   sheet.getRange(startRow, 1, numRows, 2).setNumberFormat('@');
   sheet.getRange(startRow, 3, numRows, 1).setNumberFormat('#,##0.00');
   sheet.getRange(startRow, 5, numRows, 1).setNumberFormat('0');
-  sheet.getRange(startRow, 7, numRows, 2).setNumberFormat('@');
+  sheet.getRange(startRow, 7, numRows, 3).setNumberFormat('@');
+  sheet.getRange(startRow, 10, numRows, 1).setNumberFormat('0.00');
+  sheet.getRange(startRow, 11, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 12, numRows, 1).setNumberFormat('0');
+  sheet.getRange(startRow, 13, numRows, 2).setNumberFormat('@');
+  sheet.getRange(startRow, 15, numRows, 1).setNumberFormat('#,##0.00');
+  sheet.getRange(startRow, 16, numRows, 1).setNumberFormat('0.00');
+  sheet.getRange(startRow, 17, numRows, 1).setNumberFormat('@');
 }
 
 function formatTemplateRowRanges(sheet, startRow, numRows) {
@@ -721,6 +875,42 @@ function toNonNegativeNumber(val, fallback) {
     .replace(',', '.');
   const n = parseFloat(cleaned);
   return isNaN(n) ? fallback : round2(Math.max(0, n));
+}
+
+function toOptionalNonNegativeNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && !isNaN(val)) return round2(Math.max(0, val));
+  const cleaned = String(val).replace(/\s+/g, '').replace(',', '.');
+  if (!cleaned) return null;
+  const n = parseFloat(cleaned);
+  return isNaN(n) ? null : round2(Math.max(0, n));
+}
+
+function toOptionalDay(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = parseInt(String(val), 10);
+  if (isNaN(n) || n < 1) return null;
+  return Math.min(31, n);
+}
+
+function normalizeIsoDate(rawVal, dispVal) {
+  const candidates = [dispVal, rawVal];
+  for (var i = 0; i < candidates.length; i++) {
+    const v = candidates[i];
+    if (v === null || v === undefined || v === '') continue;
+    if (Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime())) {
+      return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
+    }
+    const s = String(v).trim();
+    if (!s) continue;
+    const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) return isoMatch[1] + '-' + isoMatch[2] + '-' + isoMatch[3];
+    const ruMatch = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+    if (ruMatch) {
+      return ruMatch[3] + '-' + String(ruMatch[2]).padStart(2, '0') + '-' + String(ruMatch[1]).padStart(2, '0');
+    }
+  }
+  return '';
 }
 
 function toInt(val, fallback) {

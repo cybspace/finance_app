@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finance-pwa-v2.1.0';
+const CACHE_NAME = 'finance-pwa-v2.2.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   './icon-192.png',
   './icon-512.png',
   './js/calc.js',
+  './js/debts-calc.js',
   './js/telegram.js',
   './js/api.js',
   './js/store.js',

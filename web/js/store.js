@@ -16,11 +16,40 @@ const STORAGE_KEYS = {
 const POLL_INTERVAL_MS = 60000;
 
 function createDemoSeed() {
-  const now = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const fmtOffsetDate = (days) => {
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
   const debts = [
-    { id: generateUuid(), name: 'Ипотека ВТБ', amount: 4708636.39, is_mortgage: true, sort_order: 1, is_active: true, note: '', updated_at: now },
-    { id: generateUuid(), name: 'Совкомбанк', amount: 99542.65, is_mortgage: false, sort_order: 2, is_active: true, note: '', updated_at: now },
-    { id: generateUuid(), name: 'Сбербанк', amount: 311812.44, is_mortgage: false, sort_order: 3, is_active: true, note: '', updated_at: now },
+    {
+      id: generateUuid(), name: 'Ипотека ВТБ', amount: 4708636.39, is_mortgage: true,
+      debt_type: 'mortgage', interest_rate: 6, monthly_payment: 26500, payment_day: 15,
+      end_date: '', grace_end_date: '', credit_limit: null, min_payment_pct: null, last_paid_date: '',
+      sort_order: 1, is_active: true, note: 'Семейная ипотека', updated_at: nowIso,
+    },
+    {
+      id: generateUuid(), name: 'Сбербанк', amount: 311812.44, is_mortgage: false,
+      debt_type: 'loan', interest_rate: 19.9, monthly_payment: 15686.98, payment_day: 22,
+      end_date: '', grace_end_date: '', credit_limit: null, min_payment_pct: null, last_paid_date: '',
+      sort_order: 2, is_active: true, note: 'Потребительский кредит', updated_at: nowIso,
+    },
+    {
+      id: generateUuid(), name: 'Совкомбанк Халва', amount: 99542.65, is_mortgage: false,
+      debt_type: 'installment', interest_rate: 0, monthly_payment: 13301, payment_day: 5,
+      end_date: '', grace_end_date: '', credit_limit: null, min_payment_pct: null, last_paid_date: '',
+      sort_order: 3, is_active: true, note: 'Рассрочка за ремонт', updated_at: nowIso,
+    },
+    {
+      id: generateUuid(), name: 'Кредитка Альфа 365', amount: 48500, is_mortgage: false,
+      debt_type: 'credit_card', interest_rate: 34.9, monthly_payment: null, payment_day: 12,
+      end_date: '', grace_end_date: fmtOffsetDate(24), credit_limit: 150000, min_payment_pct: 3, last_paid_date: '',
+      sort_order: 4, is_active: true, note: 'Льготный период на покупки', updated_at: nowIso,
+    },
   ];
   const templates = [
     { id: generateUuid(), period: '5-20', day: 5, title: 'Кредит за ремонт Халва', default_amount: 13301, sort_order: 1, is_active: true },
@@ -66,6 +95,7 @@ class FinanceStore {
       tab: 'month',
       month: (cached && cached.month) || getCurrentMonth(),
       extraFilter: 'all',
+      debtsSort: 'smart',
       collapsedPeriods: {},
       rev: (cached && cached.rev) || null,
       cachedMonth: (cached && cached.month) || null,
@@ -222,6 +252,11 @@ class FinanceStore {
 
   setExtraFilter(filter) {
     this.state.extraFilter = filter;
+    this.emit();
+  }
+
+  setDebtsSort(sortMode) {
+    this.state.debtsSort = sortMode;
     this.emit();
   }
 
@@ -562,14 +597,54 @@ class FinanceStore {
     const ts = new Date().toISOString();
     const id = payload.id || generateUuid();
     const existing = this.state.debts.find((d) => d.id === id);
+
+    const optNum = (key) => {
+      if (payload[key] === undefined) return existing && existing[key] !== undefined ? existing[key] : null;
+      if (payload[key] === null || payload[key] === '') return null;
+      const n = Number(payload[key]);
+      return Number.isFinite(n) && n >= 0 ? round2(n) : null;
+    };
+    const optDay = (key) => {
+      if (payload[key] === undefined) return existing && existing[key] !== undefined ? existing[key] : null;
+      if (payload[key] === null || payload[key] === '') return null;
+      const n = parseInt(String(payload[key]), 10);
+      return Number.isFinite(n) && n >= 1 ? Math.min(31, n) : null;
+    };
+    const optStr = (key) => {
+      if (payload[key] === undefined) return existing && existing[key] ? existing[key] : '';
+      return String(payload[key] || '').trim();
+    };
+
+    let debtType;
+    if (payload.debt_type !== undefined) {
+      debtType = payload.debt_type;
+    } else if (payload.is_mortgage !== undefined) {
+      debtType = payload.is_mortgage ? 'mortgage' : ((existing && existing.debt_type !== 'mortgage' && existing.debt_type) || 'other');
+    } else if (existing && existing.debt_type) {
+      debtType = existing.debt_type;
+    } else if (existing && existing.is_mortgage) {
+      debtType = 'mortgage';
+    } else {
+      debtType = 'other';
+    }
+
     const item = {
       id,
       name: payload.name !== undefined ? payload.name.trim() : (existing ? existing.name : ''),
       amount: round2(payload.amount !== undefined ? payload.amount : (existing ? existing.amount : 0)),
-      is_mortgage: payload.is_mortgage !== undefined ? Boolean(payload.is_mortgage) : (existing ? existing.is_mortgage : false),
+      debt_type: debtType,
+      is_mortgage: debtType === 'mortgage',
       sort_order: payload.sort_order !== undefined ? payload.sort_order : (existing ? existing.sort_order : this.state.debts.length + 1),
       is_active: payload.is_active !== undefined ? Boolean(payload.is_active) : (existing ? existing.is_active : true),
       note: payload.note !== undefined ? payload.note.trim() : (existing ? existing.note : ''),
+      interest_rate: debtType === 'installment' ? 0 : optNum('interest_rate'),
+      monthly_payment: optNum('monthly_payment'),
+      payment_day: optDay('payment_day'),
+      end_date: optStr('end_date'),
+      grace_end_date: optStr('grace_end_date'),
+      credit_limit: optNum('credit_limit'),
+      min_payment_pct: optNum('min_payment_pct'),
+      last_paid_date: optStr('last_paid_date'),
       updated_at: ts,
     };
 
