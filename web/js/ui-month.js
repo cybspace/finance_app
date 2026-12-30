@@ -94,44 +94,52 @@ function renderPeriodCard(state, periodKey, labelTitle, badgeClass) {
       <div class="period-header">
         <div class="period-title-row">
           <span class="period-badge ${badgeClass}">${escapeHtml(labelTitle)}</span>
-          <button type="button" class="btn btn-secondary btn-sm" data-add-salary="${periodKey}" title="Добавить поступление">+ ЗП</button>
-        </div>
-
-        <div class="salary-list">${salariesHtml}</div>
-
-        <div class="kpi-grid">
-          <div class="kpi-box ${afterRegClass}">
-            <div class="kpi-label">После регулярок</div>
-            <div class="kpi-value num">${formatMoney(calc.afterRegular)}</div>
-            <div class="kpi-sub num">Регулярки: ${formatMoney(calc.regularTotal)}</div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-add-salary="${periodKey}" title="Добавить поступление">+ ЗП</button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm debt-group-toggle"
+              data-toggle-period="${periodKey}"
+              aria-expanded="${!collapsed}"
+              title="${collapsed ? 'Развернуть' : 'Свернуть'}"
+            >${collapsed ? '+' : '−'}</button>
           </div>
-          <button type="button" class="kpi-box kpi-box-btn ${afterExtraClass}" data-open-extra-breakdown="${periodKey}" title="Показать расчёт остатка">
-            <div class="kpi-label">После доп. трат</div>
-            <div class="kpi-value num">${formatMoney(calc.afterExtra)}</div>
-            <div class="kpi-sub num">${escapeHtml(extraSub)}</div>
-          </button>
         </div>
 
         ${
-          calc.totalCount > 0
-            ? `<div class="progress-wrap">
-                <div class="progress-meta">
-                  <span>Оплачено ${calc.paidCount} из ${calc.totalCount}${calc.reservedCount ? ` · отложено ${calc.reservedCount}` : ''}</span>
-                  <span class="num">${calc.unpaidAmount > 0 ? `Осталось ${formatMoney(calc.unpaidAmount)}` : 'Всё оплачено'}</span>
-                </div>
-                <div class="progress-track">
-                  <div class="progress-paid" style="width:${paidPct}%"></div>
-                  <div class="progress-reserved" style="width:${reservedPct}%"></div>
-                </div>
-              </div>`
-            : ''
+          collapsed
+            ? ''
+            : `<div class="salary-list">${salariesHtml}</div>
+
+               <div class="kpi-grid">
+                 <div class="kpi-box ${afterRegClass}">
+                   <div class="kpi-label">После регулярок</div>
+                   <div class="kpi-value num">${formatMoney(calc.afterRegular)}</div>
+                   <div class="kpi-sub num">Регулярки: ${formatMoney(calc.regularTotal)}</div>
+                 </div>
+                 <button type="button" class="kpi-box kpi-box-btn ${afterExtraClass}" data-open-extra-breakdown="${periodKey}" title="Показать расчёт остатка">
+                   <div class="kpi-label">После доп. трат</div>
+                   <div class="kpi-value num">${formatMoney(calc.afterExtra)}</div>
+                   <div class="kpi-sub num">${escapeHtml(extraSub)}</div>
+                 </button>
+               </div>
+
+               ${
+                 calc.totalCount > 0
+                   ? `<div class="progress-wrap">
+                       <div class="progress-meta">
+                         <span>Оплачено ${calc.paidCount} из ${calc.totalCount}${calc.reservedCount ? ` · отложено ${calc.reservedCount}` : ''}</span>
+                         <span class="num">${calc.unpaidAmount > 0 ? `Осталось ${formatMoney(calc.unpaidAmount)}` : 'Всё оплачено'}</span>
+                       </div>
+                       <div class="progress-track">
+                         <div class="progress-paid" style="width:${paidPct}%"></div>
+                         <div class="progress-reserved" style="width:${reservedPct}%"></div>
+                       </div>
+                     </div>`
+                   : ''
+               }`
         }
       </div>
-
-      <button type="button" class="period-toggle" data-toggle-period="${periodKey}">
-        <span>Регулярные траты (${calc.totalCount})</span>
-        <span>${collapsed ? 'Показать ▾' : 'Свернуть ▴'}</span>
-      </button>
 
       ${
         collapsed
@@ -196,19 +204,34 @@ function renderExtraSection(state) {
         .join('')
     : `<div class="empty-state">Нет дополнительных трат в этом фильтре.<br>Нажмите <strong>+</strong> внизу справа, чтобы добавить.</div>`;
 
+  const collapsed = Boolean(state.collapsedPeriods.extra);
+
   return `
     <section class="card">
       <div class="section-header">
-        <div class="section-title">Доп. траты</div>
-        <button type="button" class="btn btn-primary btn-sm" data-add-extra>+ Добавить</button>
+        <div class="section-title">Доп. траты (${state.extra.length})</div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" class="btn btn-primary btn-sm" data-add-extra>+ Добавить</button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm debt-group-toggle"
+            data-toggle-period="extra"
+            aria-expanded="${!collapsed}"
+            title="${collapsed ? 'Развернуть' : 'Свернуть'}"
+          >${collapsed ? '+' : '−'}</button>
+        </div>
       </div>
-      <div class="filter-pills">
-        <button type="button" class="pill ${filter === 'all' ? 'active' : ''}" data-extra-filter="all">Все (${state.extra.length})</button>
-        <button type="button" class="pill ${filter === '5-20' ? 'active' : ''}" data-extra-filter="5-20">5–20 (${p1Count})</button>
-        <button type="button" class="pill ${filter === '20-5' ? 'active' : ''}" data-extra-filter="20-5">20–5 (${p2Count})</button>
-        <button type="button" class="pill ${filter === 'draft' ? 'active' : ''}" data-extra-filter="draft">Черновики (${draftsCount})</button>
-      </div>
-      <div class="item-list">${rowsHtml}</div>
+      ${
+        collapsed
+          ? ''
+          : `<div class="filter-pills">
+               <button type="button" class="pill ${filter === 'all' ? 'active' : ''}" data-extra-filter="all">Все (${state.extra.length})</button>
+               <button type="button" class="pill ${filter === '5-20' ? 'active' : ''}" data-extra-filter="5-20">5–20 (${p1Count})</button>
+               <button type="button" class="pill ${filter === '20-5' ? 'active' : ''}" data-extra-filter="20-5">20–5 (${p2Count})</button>
+               <button type="button" class="pill ${filter === 'draft' ? 'active' : ''}" data-extra-filter="draft">Черновики (${draftsCount})</button>
+             </div>
+             <div class="item-list">${rowsHtml}</div>`
+      }
     </section>
   `;
 }
@@ -484,7 +507,7 @@ export function openRegularModal(item) {
         </div>
         <div class="form-group">
           <label class="form-label" for="reg-amount">Сумма, ₽</label>
-          <input id="reg-amount" class="input num" type="text" inputmode="decimal" value="${item.amount > 0 ? escapeHtml(formatMoneyInput(item.amount)) : ''}" placeholder="0">
+          <input id="reg-amount" class="input num" type="text" inputmode="text" value="${item.amount > 0 ? escapeHtml(formatMoneyInput(item.amount)) : ''}" placeholder="0 или 20+20">
         </div>
         <div class="form-group">
           <label class="form-label">Период</label>
@@ -593,7 +616,7 @@ export function openExtraModal(existing = null) {
         </div>
         <div class="form-group">
           <label class="form-label" for="ex-amount">Сумма, ₽ (можно оставить пустой для черновика)</label>
-          <input id="ex-amount" class="input num" type="text" inputmode="decimal" value="${item.amount !== null ? escapeHtml(formatMoneyInput(item.amount)) : ''}" placeholder="Пусто = черновик">
+          <input id="ex-amount" class="input num" type="text" inputmode="text" value="${item.amount !== null ? escapeHtml(formatMoneyInput(item.amount)) : ''}" placeholder="Пусто = черновик, или 20+20">
         </div>
         <div class="form-group">
           <label class="form-label">Период ЗП</label>

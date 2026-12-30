@@ -110,20 +110,101 @@ export function calcDebtsSummary(debts) {
 }
 
 /**
- * Парсинг пользовательского ввода суммы (поддерживает пробелы и запятую).
+ * Безопасный парсер арифметических выражений (+, -, *, /, скобки, унарный +/-).
+ * Без использования eval / new Function.
+ */
+function evalArithmeticExpression(expr) {
+  let pos = 0;
+  const len = expr.length;
+
+  function parseExpression() {
+    let val = parseTerm();
+    while (pos < len && (expr[pos] === '+' || expr[pos] === '-')) {
+      const op = expr[pos++];
+      const right = parseTerm();
+      if (Number.isNaN(right)) return Number.NaN;
+      val = op === '+' ? val + right : val - right;
+    }
+    return val;
+  }
+
+  function parseTerm() {
+    let val = parseFactor();
+    while (pos < len && (expr[pos] === '*' || expr[pos] === '/')) {
+      const op = expr[pos++];
+      const right = parseFactor();
+      if (Number.isNaN(right)) return Number.NaN;
+      if (op === '/') {
+        if (right === 0) return Number.NaN;
+        val /= right;
+      } else {
+        val *= right;
+      }
+    }
+    return val;
+  }
+
+  function parseFactor() {
+    if (pos >= len) return Number.NaN;
+    if (expr[pos] === '+') {
+      pos++;
+      return parseFactor();
+    }
+    if (expr[pos] === '-') {
+      pos++;
+      const v = parseFactor();
+      return Number.isNaN(v) ? Number.NaN : -v;
+    }
+    if (expr[pos] === '(') {
+      pos++;
+      const v = parseExpression();
+      if (pos >= len || expr[pos] !== ')') return Number.NaN;
+      pos++;
+      return v;
+    }
+    const start = pos;
+    let hasDot = false;
+    while (pos < len && ((expr[pos] >= '0' && expr[pos] <= '9') || expr[pos] === '.')) {
+      if (expr[pos] === '.') {
+        if (hasDot) return Number.NaN;
+        hasDot = true;
+      }
+      pos++;
+    }
+    if (pos === start || expr.slice(start, pos) === '.') return Number.NaN;
+    const num = Number(expr.slice(start, pos));
+    return Number.isFinite(num) ? num : Number.NaN;
+  }
+
+  const result = parseExpression();
+  if (pos !== len || !Number.isFinite(result)) return Number.NaN;
+  return result;
+}
+
+/**
+ * Парсинг пользовательского ввода суммы (поддерживает пробелы, запятую и формулы вроде 20+20).
  * Возвращает неотрицательное число или null, если строка пустая; NaN если невалидно.
  */
 export function parseMoneyInput(raw, { allowEmpty = false } = {}) {
   const str = String(raw === null || raw === undefined ? '' : raw).trim();
   if (!str) return allowEmpty ? null : 0;
 
-  const normalized = str.replace(/\s+/g, '').replace(',', '.');
-  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
-    const num = Number(normalized);
-    if (!Number.isFinite(num) || num < 0) return Number.NaN;
-    return round2(num);
+  let normalized = str
+    .replace(/\s+/g, '')
+    .replace(/,/g, '.')
+    .replace(/−/g, '-')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/');
+  if (normalized.startsWith('=')) normalized = normalized.slice(1);
+  if (!normalized) return allowEmpty ? null : 0;
+
+  if (/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return round2(parseFloat(normalized));
   }
-  return round2(parseFloat(normalized));
+
+  const num = evalArithmeticExpression(normalized);
+  if (!Number.isFinite(num) || num < 0) return Number.NaN;
+  return round2(num);
 }
 
 export function nextStatus(current) {

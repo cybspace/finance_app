@@ -92,22 +92,24 @@ class FinanceStore {
     this.queue = readJson(STORAGE_KEYS.QUEUE, []);
     this.failedOps = readJson(STORAGE_KEYS.FAILED_OPS, []);
 
+    const currentMonth = getCurrentMonth();
     const cached = readJson(STORAGE_KEYS.CACHE, null);
+    const cacheMatchesCurrent = Boolean(cached && cached.month === currentMonth);
     this.state = {
       tab: 'month',
-      month: (cached && cached.month) || getCurrentMonth(),
+      month: currentMonth,
       extraFilter: 'all',
       debtsSort: 'smart',
       collapsedPeriods: {},
-      rev: (cached && cached.rev) || null,
-      cachedMonth: (cached && cached.month) || null,
+      rev: cacheMatchesCurrent ? (cached.rev || null) : null,
+      cachedMonth: cacheMatchesCurrent ? cached.month : null,
       debts: (cached && cached.debts) || [],
       templates: (cached && cached.templates) || [],
-      regular: (cached && cached.regular) || [],
-      extra: (cached && cached.extra) || [],
+      regular: cacheMatchesCurrent ? (cached.regular || []) : [],
+      extra: cacheMatchesCurrent ? (cached.extra || []) : [],
       availableMonths: (cached && cached.availableMonths) || [],
-      prevMonth: shiftMonth((cached && cached.month) || getCurrentMonth(), -1),
-      prevDraftsCount: (cached && cached.prevDraftsCount) || 0,
+      prevMonth: shiftMonth(currentMonth, -1),
+      prevDraftsCount: cacheMatchesCurrent ? (cached.prevDraftsCount || 0) : 0,
       syncStatus: this.isConfigured() ? 'idle' : (this.config.demoMode ? 'demo' : 'unconfigured'),
       syncError: null,
       lastSyncedAt: (cached && cached.lastSyncedAt) || null,
