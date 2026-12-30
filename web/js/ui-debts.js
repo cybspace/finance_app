@@ -35,20 +35,74 @@ import { openModal, showToast } from './modal.js';
 import { store } from './store.js';
 import { telegramConfirm } from './telegram.js';
 
+const collapsedDebtSections = {
+  active: false,
+  unused: false,
+  archived: false,
+};
+
+function renderCollapsibleSection(key, title, count, bodyHtml) {
+  const isCollapsed = Boolean(collapsedDebtSections[key]);
+  return `
+    <section class="card debt-group-card">
+      <div class="debt-group-header">
+        <span class="debt-group-title">${escapeHtml(title)} (${count})</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm debt-group-toggle"
+          data-toggle-debt-section="${key}"
+          aria-expanded="${!isCollapsed}"
+          title="${isCollapsed ? 'Развернуть' : 'Свернуть'}"
+        >${isCollapsed ? '+' : '−'}</button>
+      </div>
+      ${isCollapsed ? '' : `<div class="debt-group-body">${bodyHtml}</div>`}
+    </section>
+  `;
+}
+
 export function renderDebtsTab(container, state) {
   const sortMode = state.debtsSort || 'smart';
   const analytics = calcDebtsAnalytics(state.debts, { sortMode });
 
+  const unusedCards = analytics.items.filter(
+    (item) => item.type === 'credit_card' && item.debt.amount <= 0
+  );
+  const activeDebts = analytics.items.filter(
+    (item) => !(item.type === 'credit_card' && item.debt.amount <= 0)
+  );
+
   const heroHtml = renderHeroCard(analytics);
-  const controlsHtml = analytics.items.length
+  const controlsHtml = activeDebts.length
     ? renderSortAndHint(analytics, sortMode)
     : '';
-  const activeHtml = analytics.items.length
-    ? analytics.items.map((item) => renderDebtCard(item, sortMode)).join('')
+  const activeHtml = activeDebts.length
+    ? renderCollapsibleSection(
+        'active',
+        'Действующие долги',
+        activeDebts.length,
+        activeDebts.map((item) => renderDebtCard(item, sortMode, { embedded: true })).join('')
+      )
     : `<div class="card empty-state">Активных долгов нет. Нажмите <strong>+</strong>, чтобы добавить кредит, рассрочку или карту.</div>`;
+  const unusedHtml = unusedCards.length
+    ? renderCollapsibleSection(
+        'unused',
+        'Неиспользовано',
+        unusedCards.length,
+        unusedCards.map((item) => renderDebtCard(item, sortMode, { embedded: true })).join('')
+      )
+    : '';
   const archivedHtml = renderArchivedSection(analytics.archived);
 
-  container.innerHTML = `${heroHtml}${controlsHtml}${activeHtml}${archivedHtml}`;
+  container.innerHTML = `${heroHtml}${controlsHtml}${activeHtml}${unusedHtml}${archivedHtml}`;
+
+  // Сворачивание/разворачивание секций долгов
+  container.querySelectorAll('[data-toggle-debt-section]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.toggleDebtSection;
+      collapsedDebtSections[key] = !collapsedDebtSections[key];
+      renderDebtsTab(container, state);
+    });
+  });
 
   // Обработчики сортировки
   container.querySelectorAll('[data-debt-sort]').forEach((btn) => {
@@ -193,7 +247,7 @@ function renderSortAndHint(analytics, sortMode) {
 // Карточка долга
 // ============================================================================
 
-function renderDebtCard(item, sortMode) {
+function renderDebtCard(item, sortMode, { embedded = false } = {}) {
   const { debt, type, typeLabel, schedule, card } = item;
 
   // Бейджи: тип, ставка, приоритет #1
@@ -245,8 +299,12 @@ function renderDebtCard(item, sortMode) {
 
   const canShowSchedule = Boolean(schedule && schedule.valid && schedule.rows.length > 0);
 
+  const cardClass = embedded
+    ? `debt-card debt-card-embedded ${item.priorityLevel === 'critical' ? 'is-critical' : ''}`
+    : `card debt-card ${item.priorityLevel === 'critical' ? 'is-critical' : ''}`;
+
   return `
-    <article class="card debt-card ${item.priorityLevel === 'critical' ? 'is-critical' : ''}">
+    <article class="${cardClass}">
       <div class="debt-top">
         <div class="debt-head-left">
           <div class="debt-name">
@@ -448,27 +506,23 @@ function renderCreditCardDetails(item) {
 
 function renderArchivedSection(archived) {
   if (!archived.length) return '';
-  return `
-    <section class="card">
-      <div class="divider-label">
-        <span>Закрытые долги (${archived.length})</span>
-      </div>
-      <div class="item-list">
-        ${archived
-          .map(
-            (debt) => `
-          <div class="item-row is-paid">
-            <button type="button" class="item-main" data-edit-debt="${escapeHtml(debt.id)}">
-              <div class="item-title">${escapeHtml(debt.name)}</div>
-              <div class="item-meta"><span>${escapeHtml(DEBT_TYPE_LABELS[debt.debt_type] || 'Долг')} · в архиве</span></div>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" data-restore-debt="${escapeHtml(debt.id)}">Вернуть</button>
-          </div>`
-          )
-          .join('')}
-      </div>
-    </section>
+  const bodyHtml = `
+    <div class="item-list">
+      ${archived
+        .map(
+          (debt) => `
+        <div class="item-row is-paid">
+          <button type="button" class="item-main" data-edit-debt="${escapeHtml(debt.id)}">
+            <div class="item-title">${escapeHtml(debt.name)}</div>
+            <div class="item-meta"><span>${escapeHtml(DEBT_TYPE_LABELS[debt.debt_type] || 'Долг')} · в архиве</span></div>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-restore-debt="${escapeHtml(debt.id)}">Вернуть</button>
+        </div>`
+        )
+        .join('')}
+    </div>
   `;
+  return renderCollapsibleSection('archived', 'Закрытые долги', archived.length, bodyHtml);
 }
 
 // ============================================================================
