@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finance-pwa-v2.3.0';
+const CACHE_NAME = 'finance-pwa-v2.3.1';
 const NETWORK_TIMEOUT_MS = 2500;
 
 const PRECACHE_ASSETS = [

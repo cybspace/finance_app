@@ -476,6 +476,73 @@ button {
   border: 1px solid var(--border);
 }
 
+.kpi-box-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.kpi-box-btn:active {
+  transform: scale(0.98);
+  opacity: 0.9;
+}
+
+.breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.breakdown-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.breakdown-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.breakdown-row.muted {
+  color: var(--text-muted);
+}
+
+.breakdown-row.strong {
+  font-weight: 600;
+}
+
+.breakdown-row.total {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.breakdown-row.split {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .kpi-box.primary {
   background: var(--accent-bg);
   border-color: transparent;

@@ -105,11 +105,11 @@ function renderPeriodCard(state, periodKey, labelTitle, badgeClass) {
             <div class="kpi-value num">${formatMoney(calc.afterRegular)}</div>
             <div class="kpi-sub num">Регулярки: ${formatMoney(calc.regularTotal)}</div>
           </div>
-          <div class="kpi-box ${afterExtraClass}">
+          <button type="button" class="kpi-box kpi-box-btn ${afterExtraClass}" data-open-extra-breakdown="${periodKey}" title="Показать расчёт остатка">
             <div class="kpi-label">После доп. трат</div>
             <div class="kpi-value num">${formatMoney(calc.afterExtra)}</div>
             <div class="kpi-sub num">${escapeHtml(extraSub)}</div>
-          </div>
+          </button>
         </div>
 
         ${
@@ -330,6 +330,13 @@ function bindMonthEvents(container, state) {
     btn.addEventListener('click', () => store.togglePeriodCollapse(btn.dataset.togglePeriod));
   });
 
+  // Расчёт остатка после доп. трат (подробная модалка)
+  container.querySelectorAll('[data-open-extra-breakdown]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openAfterExtraModal(state, btn.dataset.openExtraBreakdown);
+    });
+  });
+
   // Циклическое переключение статуса регулярки
   container.querySelectorAll('[data-cycle-regular]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -408,6 +415,57 @@ function bindMonthEvents(container, state) {
 // ============================================================================
 // Модальные окна
 // ============================================================================
+
+function openAfterExtraModal(state, periodKey) {
+  const calc = calcPeriod(state.regular, state.extra, periodKey);
+  const items = state.extra.filter(
+    (e) => e.period === periodKey && e.amount !== null && e.amount !== ''
+  );
+  const halfAfterExtra = Math.round((calc.afterExtra / 2) * 100) / 100;
+
+  const itemsHtml = items.length
+    ? items
+        .map((e) => {
+          const isIncome = e.kind === 'income';
+          return `
+            <div class="breakdown-row">
+              <span>${escapeHtml(e.title)}</span>
+              <span class="num ${isIncome ? 'income' : ''}">${isIncome ? '+' : '−'}${formatMoney(e.amount)}</span>
+            </div>`;
+        })
+        .join('')
+    : `<div class="breakdown-row muted"><span>Доп. трат с суммой нет</span><span class="num">0 ₽</span></div>`;
+
+  openModal({
+    title: `Остаток после доп. трат (${PERIOD_LABELS[periodKey]})`,
+    bodyHtml: `
+      <div class="breakdown-list">
+        <div class="breakdown-row strong">
+          <span>После регулярок</span>
+          <span class="num">${formatMoney(calc.afterRegular)}</span>
+        </div>
+        <div class="breakdown-section">
+          <div class="breakdown-section-label">Доп. операции</div>
+          ${itemsHtml}
+        </div>
+        <div class="breakdown-row total">
+          <span>После доп. трат</span>
+          <span class="num">${formatMoney(calc.afterExtra)}</span>
+        </div>
+        <div class="breakdown-row split">
+          <span>Поделено на 2</span>
+          <span class="num">${formatMoney(halfAfterExtra)}</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary btn-block" id="btn-close-breakdown">Закрыть</button>
+      </div>
+    `,
+    onMount(sheet, close) {
+      sheet.querySelector('#btn-close-breakdown')?.addEventListener('click', close);
+    },
+  });
+}
 
 export function openRegularModal(item) {
   const isNew = !item.id;
